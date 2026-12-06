@@ -8,9 +8,9 @@ Latiddo Pulse - /usage poller.
 Runs the official Claude Code command `claude -p /usage`, reads the session
 and weekly limits from its text output and POSTs them to
 http://<ip>/api/update on a Latiddo Pulse device on your local network, and/or
-to http://<robot>/api/claude on a Latiddo robot (the same JSON). Each
-destination is optional; both are sent to at once, so one that is off never
-delays the other.
+to http://<address>/api/claude on up to 4 Latiddo (the same JSON). Each
+destination is optional; all are sent to at once, so one that is off never
+delays the others.
 Limits are account-wide (claude.ai chat, mobile and Claude Code), so this
 works even if you only use the chat. Run it periodically (Task Scheduler,
 cron or launchd): each run does one query and exits.
@@ -22,14 +22,17 @@ latiddo_statusline.py in the same folder (shared config, log and send).
 
 Usage:
   python latiddo_usage_poll.py                 (one silent query + send)
-  python latiddo_usage_poll.py --setup [--ip IP] [--robot ADDRESS] [--devices pulse|latiddo|both]
+  python latiddo_usage_poll.py --setup [--ip IP] [--robot ADDRESS ...] [--devices pulse|latiddo|both]
                                        [--minutes 2] [--yes] [--dry-run] [--with-statusline] [--with-hooks]
+                                       [--with-project]
   python latiddo_usage_poll.py --remove [--yes]
-  python latiddo_usage_poll.py --test [--ip 192.168.1.50] [--robot latiddo-xxxx.local]
+  python latiddo_usage_poll.py --test [--ip 192.168.1.50] [--robot latiddo-xxxx.local ...]
   python latiddo_usage_poll.py --settings [--port 8737]   (settings page, only on this computer)
+  --robot can be given up to 4 times (1.4: several Latiddo at once).
   --setup also adds a shortcut that opens it without a console: «Latiddo · Bridge settings» in the
-  Windows Start menu, an app in ~/Applications on macOS, an entry in the Linux applications menu.
-  --remove removes it.
+  Windows Start menu, an app in ~/Applications on macOS, an entry in the Linux applications menu;
+  and (1.4) «Latiddo · Portal» for each Latiddo, which opens its portal in its own window, by its
+  name (latiddo-xxxx.local), never its IP. --remove removes them.
   Any mode accepts --lang es|en|auto (saved in latiddo.json; auto = the system language).
   --setup copies both bridge scripts to %LOCALAPPDATA%\\Latiddo (Windows) or
   ~/.local/share/latiddo and schedules the copy there.
@@ -420,7 +423,7 @@ def cmd_test(ip_arg, claude_path, robot_arg=None):
     print("payload:", json.dumps(payload))
     targets = test_targets(ip_arg, robot_arg)
     if not targets:
-        print(t("No device. Use --ip <Pulse IP>, --robot <robot address>, LATIDDO_IP or {path}",
+        print(t("No device. Use --ip <Pulse IP>, --robot <Latiddo address>, LATIDDO_IP or {path}",
                 path=common.config_path()))
         return 1
     results = common.send_all(targets, payload)
@@ -444,32 +447,32 @@ def cmd_test(ip_arg, claude_path, robot_arg=None):
             got = common.fetch_json(d["address"], common.ROBOT_PATH)
             data = got.get("data") if isinstance(got, dict) else None
             if isinstance(data, dict):
-                print("  " + t("Robot: session {s}%, weekly {w}%, {live} (GET {path})", s=data.get("session"),
+                print("  " + t("Latiddo: session {s}%, weekly {w}%, {live} (GET {path})", s=data.get("session"),
                                w=data.get("week"), live=t("live") if data.get("live") else t("not live"),
                                path=common.ROBOT_PATH))
             else:
-                print("  " + t("Note: {address} did not answer GET {path} like a Latiddo robot.",
+                print("  " + t("Note: {address} did not answer GET {path} like a Latiddo.",
                                address=d["address"], path=common.ROBOT_PATH))
     return 0 if all_ok else 1
 
 
-def test_targets(ip_arg, robot_arg):
-    """--test: the destinations given (--ip, --robot), else the ones switched on in the config."""
-    if not ip_arg and not robot_arg:
+def test_targets(ip_arg, robot_args):
+    """--test: the destinations given (--ip, each --robot), else the ones switched on in the config."""
+    robot_args = [a for a in (robot_args or []) if common.normalize_ip(a)]
+    if not ip_arg and not robot_args:
         return common.load_targets()
     out = []
     if ip_arg:
-        out.append({"id": "pulse", "label": "Pulse", "address": common.normalize_ip(ip_arg),
+        out.append({"id": "pulse", "kind": "pulse", "label": "Pulse", "address": common.normalize_ip(ip_arg),
                     "path": common.PULSE_PATH, "password": common.load_config()[1], "log": "ip="})
-    if robot_arg:
-        out.append({"id": "latiddo", "label": "Latiddo", "address": common.normalize_ip(robot_arg),
-                    "path": common.ROBOT_PATH, "password": "", "log": "latiddo="})
+    for a in robot_args[:common.MAX_LATIDDOS]:
+        out.append(common.latiddo_target({"address": common.normalize_ip(a)}))
     return out
 
 
-def save_config(ip=None, claude_path=None, hostname=None, robot=None, pulse_on=None, robot_on=None):
-    """Merge ip / claude_path / hostname / robot and the on / off of each destination into the
-    config. Never writes passwords. pulse_on / robot_on None: left as they are."""
+def save_config(ip=None, claude_path=None, hostname=None, latiddos=None, pulse_on=None):
+    """Merge ip / claude_path / hostname / the Latiddo list and the on / off of the Pulse into the
+    config. Never writes passwords. latiddos / pulse_on None: left as they are."""
     cfg = common.load_json(common.config_path(), {})
     if ip:
         cfg["ip"] = ip
@@ -477,16 +480,36 @@ def save_config(ip=None, claude_path=None, hostname=None, robot=None, pulse_on=N
         cfg["claude_path"] = claude_path
     if hostname:
         cfg["hostname"] = hostname
-    if robot:
-        cfg["robot"] = robot
+    if latiddos is not None:
+        common.set_config_latiddos(cfg, latiddos)
     if pulse_on is not None:
         if pulse_on:
             cfg.pop("pulse_enabled", None)   # on is the default: a Pulse-only config stays as before
         else:
             cfg["pulse_enabled"] = False
-    if robot_on is not None:
-        cfg["robot_enabled"] = bool(robot_on)
     common.save_json_atomic(common.config_path(), cfg, indent=2)
+
+
+def merge_latiddos(existing, found, want, project):
+    """The Latiddo list after a setup: the ones found (want) switched on, added after the ones
+    already there (a new one with the project switch `project`, False when None; one already there
+    keeps its own when project is None); with want False every one switched off (their addresses
+    are kept). Raises SetupError above MAX_LATIDDOS."""
+    out = [dict(d) for d in existing]
+    for address in found:
+        same = [d for d in out if d["address"].lower() == address.lower()]
+        if same:
+            same[0]["enabled"] = True
+            if project is not None:
+                same[0]["project"] = bool(project)
+        else:
+            out.append({"address": address, "enabled": True, "project": bool(project)})
+    if not want:
+        for d in out:
+            d["enabled"] = False
+    if len(out) > common.MAX_LATIDDOS:
+        raise SetupError(t("At most {n} Latiddo. Remove one in the settings page first.", n=common.MAX_LATIDDOS))
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -850,12 +873,12 @@ def find_robot(robot_arg, interactive):
         if st == "ok":
             return d
         if st == "old":
-            raise SetupError(t("{address} is a Latiddo robot ({label}), but its firmware cannot take Claude "
-                               "data yet (no /api/claude). Update the robot and try again.",
+            raise SetupError(t("{address} is a Latiddo ({label}), but its firmware cannot take Claude "
+                               "data yet (no /api/claude). Update it and try again.",
                                address=address, label=robot_label(d)))
         if typed:
-            what = t("answered, but it is not a Latiddo robot") if st == "other" else t("did not answer")
-            raise SetupError(t("{address} {what}. Use the address shown in the robot's portal (Ajustes: "
+            what = t("answered, but it is not a Latiddo") if st == "other" else t("did not answer")
+            raise SetupError(t("{address} {what}. Use the address shown in your Latiddo's portal (Ajustes: "
                                "latiddo-xxxx.local, or its IP) and check that this computer is on the "
                                "same network.", address=address, what=what))
         return None
@@ -868,7 +891,7 @@ def find_robot(robot_arg, interactive):
                 return address, found
         return address, check(address, True)
 
-    print(t("Looking for your Latiddo robot..."))
+    print(t("Looking for your Latiddo..."))
     cfg = common.load_json(common.config_path(), {})
     saved = common.normalize_ip(cfg.get("robot") or "")
     if saved:
@@ -898,7 +921,7 @@ def find_robot(robot_arg, interactive):
             for i, (h, d) in enumerate(found, 1):
                 print(f"    {i}. {h} ({robot_label(d)})")
             if not interactive:
-                raise SetupError(t("More than one robot found. Run again with --robot <address>."))
+                raise SetupError(t("More than one Latiddo found. Run again with --robot <address>."))
             pick = ask(t("Which one? Type its number: "))
             if pick.isdigit() and 1 <= int(pick) <= len(found):
                 h, d = found[int(pick) - 1]
@@ -906,11 +929,11 @@ def find_robot(robot_arg, interactive):
             raise SetupError(t("Cancelled. Nothing was changed."))
 
     if not interactive:
-        raise SetupError(t("No Latiddo robot found on this network. Run again with --robot <its address: "
+        raise SetupError(t("No Latiddo found on this network. Run again with --robot <its address: "
                            "latiddo-xxxx.local or its IP, shown in its portal under Ajustes>."))
     print("  " + t("not found automatically."))
     while True:
-        address = common.normalize_ip(ask(t("Type the robot's address, latiddo-xxxx.local or its IP (in its "
+        address = common.normalize_ip(ask(t("Type your Latiddo's address, latiddo-xxxx.local or its IP (in its "
                                             "portal, under Ajustes), or press Enter to cancel: ")))
         if not address:
             raise SetupError(t("Cancelled. Nothing was changed."))
@@ -930,10 +953,11 @@ def send_test_robot(address, parsed):
     got = common.fetch_json(address, common.ROBOT_PATH, STATUS_TIMEOUT)
     data = got.get("data") if isinstance(got, dict) else None
     if isinstance(data, dict) and data.get("live") and data.get("session") == payload["sesion"]:
-        print(t("The robot received the test: session {s}%, weekly {w}% (its Claude screen and portal "
-                "show it as live).", s=payload["sesion"], w=payload["semanal"]))
+        print(t("{address} received the test: session {s}%, weekly {w}% (its Claude screen and portal "
+                "show it as live).", address=address, s=payload["sesion"], w=payload["semanal"]))
         return True
-    print(t("The test was sent, but the robot does not show it as live. Check its portal (Hoy → Claude)."))
+    print(t("The test was sent to {address}, but it does not show it as live. Check its portal (Hoy → Claude).",
+            address=address))
     return False
 
 
@@ -969,7 +993,7 @@ def choose_devices(ip_arg, robot_arg, devices_arg, can_ask):
         return default
     key = next(k for k, v in DEVICE_CHOICES.items() if v == default)
     print("\n" + t("Which devices should show your Claude usage?") + "\n  1. Latiddo Pulse\n  2. "
-          + t("Latiddo robot") + "\n  3. " + t("Both"))
+          + "Latiddo\n  3. " + t("Both"))
     while True:
         answer = ask(t("Type 1, 2 or 3 [{key}]: ", key=key)) or key
         if answer in DEVICE_CHOICES:
@@ -1478,6 +1502,228 @@ def shortcut_where():
     return t("the applications menu, «{name}»", name=shortcut_name())
 
 
+# --- 1.4: «Latiddo · Portal», the portal of each Latiddo in its own window -------------------------
+# Windows: Microsoft Edge with --app; macOS and Linux: Edge, Chrome or Chromium with --app, else the
+# default browser. Always by the Latiddo's own name (latiddo-xxxx.local, from its /api/status),
+# never its IP: the IP can change, and a browser keeps a site's settings by the name.
+PORTAL_NAME = "Latiddo · Portal"            # the same in English and Spanish
+PORTAL_DESKTOP_PREFIX = "latiddo-portal-"   # Linux: latiddo-portal-<name>.desktop
+MAC_BROWSERS = ("Microsoft Edge", "Google Chrome", "Chromium")
+LINUX_BROWSERS = ("microsoft-edge", "microsoft-edge-stable", "google-chrome", "google-chrome-stable",
+                  "chromium", "chromium-browser")
+
+
+def portal_host(address, info=None):
+    """The name to open the portal by: the host its /api/status said (kept), else the address when
+    it is a name; "" when only an IP is known (never by IP) or for latiddo.local, which any Latiddo
+    may answer."""
+    info = common.latiddo_info(address) if info is None else info
+    for h in (info.get("host"), common.split_host(address)[0]):
+        h = str(h or "").strip().lower()
+        if h and not common.is_ip(h) and h != "latiddo.local":
+            return h
+    return ""
+
+
+def latiddo_label(address, info=None):
+    """How a Latiddo is called on the page and in its shortcut: its alias, else its name without
+    .local, else its address."""
+    info = common.latiddo_info(address) if info is None else info
+    host = str(info.get("host") or "")
+    return info.get("alias") or (host[:-len(".local")] if host.endswith(".local") else host) or address
+
+
+def _file_safe(s):
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", str(s)).strip(" .") or "Latiddo"
+
+
+def portal_entries(latiddos):
+    """One shortcut for each Latiddo switched on whose name is known: [{"address", "host", "label",
+    "url", "name"}]. Named «Latiddo · Portal»; with several, «Latiddo · Portal (<alias or name>)»."""
+    out = []
+    for d in latiddos:
+        if not d.get("enabled", True):
+            continue
+        info = common.latiddo_info(d["address"])
+        host = portal_host(d["address"], info)
+        if host and all(e["host"] != host for e in out):
+            out.append({"address": d["address"], "host": host, "label": latiddo_label(d["address"], info),
+                        "url": f"http://{host}/"})
+    names = set()
+    for e in out:
+        e["name"] = PORTAL_NAME if len(out) == 1 else f"{PORTAL_NAME} ({_file_safe(e['label'])})"
+        if e["name"] in names:
+            e["name"] = f"{PORTAL_NAME} ({_file_safe(e['host'])})"
+        names.add(e["name"])
+    return out
+
+
+def windows_edge():
+    """msedge.exe, or "" (Windows 10 and 11 always have it, unless it was removed)."""
+    for var in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(var)
+        if base:
+            p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if p.is_file():
+                return str(p)
+    return ""
+
+
+def mac_browser():
+    for name in MAC_BROWSERS:
+        for d in (Path("/Applications"), Path.home() / "Applications"):
+            if (d / f"{name}.app").is_dir():
+                return name
+    return ""
+
+
+def linux_browser():
+    for name in LINUX_BROWSERS:
+        p = shutil.which(name)
+        if p:
+            return p
+    return ""
+
+
+def portal_path(e):
+    if os.name == "nt":
+        return shortcut_dir() / (e["name"] + ".lnk")
+    if sys.platform == "darwin":
+        return shortcut_dir() / (e["name"] + ".app")
+    return shortcut_dir() / (PORTAL_DESKTOP_PREFIX + _file_safe(e["host"]) + ".desktop")
+
+
+def portal_shortcut_paths():
+    """Our portal shortcuts that exist now."""
+    d = shortcut_dir()
+    if not d.is_dir():
+        return []
+    if os.name == "nt":
+        return sorted(d.glob(PORTAL_NAME + "*.lnk"))
+    if sys.platform == "darwin":
+        return sorted(p for p in d.glob(PORTAL_NAME + "*.app")
+                      if (p / "Contents" / "Resources" / "Scripts" / "main.scpt").is_file())
+    return sorted(d.glob(PORTAL_DESKTOP_PREFIX + "*.desktop"))
+
+
+def windows_portal_script(path, edge, url, label):
+    """A .lnk to msedge.exe --app=<url>, then read back."""
+    return "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        f"New-Item -ItemType Directory -Force -Path {_ps_quote(Path(path).parent)} | Out-Null",
+        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)})",
+        f"$s.TargetPath = {_ps_quote(edge)}",
+        f"$s.Arguments = {_ps_quote('--app=' + url)}",
+        f"$s.WorkingDirectory = {_ps_quote(Path(edge).parent)}",
+        f"$s.IconLocation = {_ps_quote(edge + ',0')}",
+        f"$s.Description = {_ps_quote(t('Opens the portal of {name} in its own window', name=label))}",
+        "$s.Save()",
+        f"$c = (New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)})",
+        f"if ($c.Arguments -ne {_ps_quote('--app=' + url)}) {{ throw \"the shortcut was not saved\" }}",
+        "'saved'",
+    ])
+
+
+def mac_portal_source(browser, url):
+    """AppleScript of a small app that opens the portal: the browser with --app, else the default one."""
+    if browser:
+        return ('do shell script "open -na " & quoted form of ' + _as_string(browser)
+                + ' & " --args --app=" & quoted form of ' + _as_string(url))
+    return "open location " + _as_string(url)
+
+
+def portal_desktop_entry(e, browser):
+    cmd = [browser, "--app=" + e["url"]] if browser else ["xdg-open", e["url"]]
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        "Version=1.0",
+        "Name=" + e["name"],
+        "Comment=Opens the portal of {name} in its own window".replace("{name}", e["label"]),
+        "Comment[es]=" + common.I18N_ES["Opens the portal of {name} in its own window"].replace("{name}", e["label"]),
+        "Exec=" + " ".join(_desktop_arg(c) for c in cmd),
+        "Terminal=false",
+        "Categories=Utility;",
+        "",
+    ])
+
+
+def remove_portal_shortcuts():
+    """Remove our portal shortcuts -> the paths removed."""
+    removed = []
+    for p in portal_shortcut_paths():
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+            removed.append(p)
+        except OSError:
+            pass
+    return removed
+
+
+def sync_portal_shortcuts(entries):
+    """Our portal shortcuts replaced by one per entry -> ([(name, path)] made, problem or "")."""
+    remove_portal_shortcuts()
+    made = []
+    if not entries:
+        return made, ""
+    try:
+        if os.name == "nt":
+            edge = windows_edge()
+            if not edge:
+                return made, t("Microsoft Edge was not found")
+            for e in entries:
+                path = portal_path(e)
+                rc, out = run_powershell(windows_portal_script(path, edge, e["url"], e["label"]))
+                if rc != 0:
+                    return made, out.strip() or "PowerShell"
+                made.append((e["name"], path))
+        elif sys.platform == "darwin":
+            browser = mac_browser()
+            for e in entries:
+                path = portal_path(e)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                rc, out = run_cmd(["osacompile", "-o", str(path), "-e", mac_portal_source(browser, e["url"])])
+                if rc != 0:
+                    return made, out.strip() or "osacompile"
+                made.append((e["name"], path))
+        else:
+            browser = linux_browser()
+            for e in entries:
+                path = portal_path(e)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(portal_desktop_entry(e, browser), encoding="utf-8")
+                os.replace(tmp, path)
+                made.append((e["name"], path))
+    except OSError as e:
+        return made, str(e) or type(e).__name__
+    return made, ""
+
+
+def portal_plan_lines(entries):
+    lines = []
+    for e in entries:
+        if os.name == "nt":
+            lines.append(t("Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), "
+                           "by its name, never its IP", name=e["name"], url=e["url"]))
+        else:
+            lines.append(t("Add «{name}»: it opens {url} in its own window, by its name, never its IP",
+                           name=e["name"], url=e["url"]))
+    return lines
+
+
+def report_portal(result):
+    made, problem = result
+    for name, path in made:
+        print(t("Added the shortcut «{name}» ({path}).", name=name, path=path))
+    if problem:
+        print(t("The portal shortcuts were not added ({error}). Open the portal in your browser by its name, "
+                "latiddo-xxxx.local.", error=problem))
+
+
 def send_test(ip, parsed):
     payload = build_payload(parsed, time.time())
     password = common.load_config()[1]
@@ -1495,33 +1741,72 @@ def send_test(ip, parsed):
 
 
 HOOKS_QUESTION = "Also show Claude Code status (working / needs you / done) on your devices? [Y/n] "
+PROJECT_QUESTION = "Show the project name on Latiddo? [y/N] "
+ANOTHER_QUESTION = "Add another Latiddo? [y/N] "
+
+
+def find_latiddos(robot_args, interactive, can_ask):
+    """1.4: the Latiddo of this setup -> [(address, status)]: each --robot (at most MAX_LATIDDOS),
+    else the one find_robot finds; then, when someone is there to answer, «Add another Latiddo?»
+    until they say no or there are MAX_LATIDDOS."""
+    found = []
+
+    def add(address, status):
+        if all(a.lower() != address.lower() for a, _ in found):
+            found.append((address, status))
+            print(t("Latiddo found at {ip} ({label}).", ip=address, label=robot_label(status)))
+
+    args = [a for a in (robot_args or []) if common.normalize_ip(a)]
+    if len(args) > common.MAX_LATIDDOS:
+        raise SetupError(t("At most {n} Latiddo. Remove one in the settings page first.", n=common.MAX_LATIDDOS))
+    for a in args:
+        add(*find_robot(a, interactive))
+    if not args:
+        add(*find_robot(None, interactive))
+    while can_ask and len(found) < common.MAX_LATIDDOS and common.is_yes(ask("\n" + t(ANOTHER_QUESTION))):
+        address = common.normalize_ip(ask(t("Type its address, latiddo-xxxx.local or its IP (in its portal, "
+                                            "under Ajustes), or press Enter to skip: ")))
+        if not address:
+            break
+        try:
+            add(*find_robot(address, interactive))
+        except SetupError as e:
+            print("  " + str(e).replace("\n", "\n  "))
+    return found
 
 
 def cmd_setup(ip_arg, minutes, claude_path, yes=False, dry_run=False, with_statusline=False,
-              with_hooks=False, robot_arg=None, devices_arg=None):
+              with_hooks=False, robot_arg=None, devices_arg=None, with_project=False):
     if not 1 <= minutes <= 1439:
         print(t("--minutes must be between 1 and 1439."))
         return 1
     interactive = is_interactive()
+    can_ask = interactive and not yes and not dry_run
+    robot_args = [a for a in (robot_arg if isinstance(robot_arg, list) else [robot_arg]) if a]
     try:
-        devices = choose_devices(ip_arg, robot_arg, devices_arg, interactive and not yes and not dry_run)
+        devices = choose_devices(ip_arg, robot_args, devices_arg, can_ask)
         want_pulse, want_robot = "pulse" in devices, "latiddo" in devices
-        ip, hostname, robot = None, "", None
+        ip, hostname, robots = None, "", []
         if want_pulse:
             ip, status = find_device(ip_arg, interactive)
             hostname = str(status.get("hostname") or "").strip()
             print(t("Latiddo Pulse found at {ip} ({label}).", ip=ip, label=device_label(status)))
         if want_robot:
-            robot, rstatus = find_robot(robot_arg, interactive)
-            print(t("Latiddo robot found at {ip} ({label}).", ip=robot, label=robot_label(rstatus)))
+            robots = find_latiddos(robot_args, interactive, can_ask)
         # Signing in is offered only when someone is there to answer (never with --yes or --dry-run)
-        claude, parsed = check_claude(claude_path, offer_signin=interactive and not yes and not dry_run)
+        claude, parsed = check_claude(claude_path, offer_signin=can_ask)
         print(t("Claude Code is ready: session {s}%, weekly {w}%.", s=f"{parsed['session']['pct']:g}",
                 w=f"{parsed['week']['pct']:g}"))
 
-        # Live Claude Code status (the Pulse and the robot show it): asked only when someone is there
-        if not with_hooks and interactive and not yes and not dry_run:
+        # Live Claude Code status (the Pulse and Latiddo show it): asked only when someone is there
+        if not with_hooks and can_ask:
             with_hooks = ask("\n" + t(HOOKS_QUESTION)).lower() not in ("n", "no")
+        # 1.4: the project's folder name on Latiddo, off by default: --with-project, or asked
+        project = True if with_project else None
+        if want_robot and with_hooks and project is None and can_ask:
+            project = common.is_yes(ask("\n" + t(PROJECT_QUESTION)))
+        cfg_now = common.load_json(common.config_path(), {})
+        latiddos = merge_latiddos(common.config_latiddos(cfg_now), [a for a, _ in robots], want_robot, project)
 
         dest = install_dir()
         sched_lines, sched_apply = schedule_plan(minutes)
@@ -1530,10 +1815,15 @@ def cmd_setup(ip_arg, minutes, claude_path, yes=False, dry_run=False, with_statu
             saved.append(t("Pulse ip {ip}", ip=ip) + (t(", hostname {name}", name=hostname) if hostname else ""))
         else:
             saved.append(t("the Pulse switched off (its IP is kept, if any)"))
-        if want_robot:
-            saved.append(t("robot {address}", address=robot))
-        elif common.load_json(common.config_path(), {}).get("robot"):
-            saved.append(t("the robot switched off (its address is kept)"))
+        for d in latiddos:
+            if d["enabled"]:
+                saved.append(t("Latiddo {address}", address=d["address"])
+                             + (t(" (with the project name)") if d["project"] else ""))
+        if not want_robot and latiddos:
+            saved.append(t("Latiddo switched off (their addresses are kept)"))
+        for address, status in robots:
+            common.remember_latiddo(address, status)
+        portal = portal_entries(latiddos)
         plan = [t("Copy {a} and {b} to {dest} (the task runs from there, so moving or switching the "
                   "repository does not break it)", a=BRIDGE_FILES[0], b=BRIDGE_FILES[1], dest=dest),
                 t("Save {path} with {what} and claude_path {claude} (no passwords)", path=common.config_path(),
@@ -1548,10 +1838,11 @@ def cmd_setup(ip_arg, minutes, claude_path, yes=False, dry_run=False, with_statu
         plan += sched_lines
         short_line, short_apply = shortcut_plan()
         plan.append(short_line)
-        plan.append(t("Send a test update to the Pulse and the robot and check that it arrived")
+        plan += portal_plan_lines(portal)
+        plan.append(t("Send a test update to the Pulse and Latiddo and check that it arrived")
                     if want_pulse and want_robot else
                     t("Send a test update to the Pulse and check that it arrived") if want_pulse else
-                    t("Send a test update to the robot and check that it arrived"))
+                    t("Send a test update to Latiddo and check that it arrived"))
         print("\n" + t("Plan:"))
         for line in plan:
             print("  - " + line)
@@ -1570,8 +1861,7 @@ def cmd_setup(ip_arg, minutes, claude_path, yes=False, dry_run=False, with_statu
 
         if copy_bridge():
             print(t("Copied the bridge scripts to {dest}.", dest=dest))
-        save_config(ip, claude, hostname, robot, pulse_on=want_pulse,
-                    robot_on=want_robot if (want_robot or common.load_json(common.config_path(), {}).get("robot")) else None)
+        save_config(ip, claude, hostname, latiddos, pulse_on=want_pulse)
         if want_pulse:
             # its firmware, already read: the snapshot to the Pulse starts with the first run
             common.remember_pulse_fw(common.normalize_ip(ip), status.get("fw"))
@@ -1591,24 +1881,25 @@ def cmd_setup(ip_arg, minutes, claude_path, yes=False, dry_run=False, with_statu
             print(msg if ok else msg + "\n" + t("The hooks were not added. The rest of the setup continues."))
         sched_apply()
         has_shortcut = short_apply()
+        report_portal(sync_portal_shortcuts(portal))
         ok_pulse = send_test(ip, parsed) if want_pulse else True
-        ok_robot = send_test_robot(robot, parsed) if want_robot else True
+        ok_robot = all([send_test_robot(a, parsed) for a, _ in robots]) if want_robot else True
         settings_cmd = settings_command()
         if has_shortcut:
             settings_cmd = t("{where}, or {cmd}", where=shortcut_where(), cmd=settings_cmd)
         if ok_pulse and ok_robot:
-            print("\n" + (t("Done. The Pulse and the robot will be updated every {n} min.", n=minutes)
+            print("\n" + (t("Done. The Pulse and Latiddo will be updated every {n} min.", n=minutes)
                           if want_pulse and want_robot else
                           t("Done. The Pulse will be updated every {n} min.", n=minutes) if want_pulse else
-                          t("Done. The robot will be updated every {n} min.", n=minutes)))
+                          t("Done. Latiddo will be updated every {n} min.", n=minutes)))
             print(t("Settings page (switch each device on or off, change its address, language): {cmd}",
                     cmd=settings_cmd))
             return 0
-        print("\n" + (t("The task is installed (every {n} min), but the test reached neither the Pulse nor the robot.",
+        print("\n" + (t("The task is installed (every {n} min), but the test reached neither the Pulse nor Latiddo.",
                           n=minutes) if not ok_pulse and not ok_robot else
                         t("The task is installed (every {n} min), but the test did not reach the Pulse.", n=minutes)
                         if not ok_pulse else
-                        t("The task is installed (every {n} min), but the test did not reach the robot.", n=minutes)))
+                        t("The task is installed (every {n} min), but the test did not reach Latiddo.", n=minutes)))
         print(t("Settings page: {cmd}", cmd=settings_cmd))
         return 1
     except SetupError as e:
@@ -1624,7 +1915,7 @@ def bridge_files():
     files in ~/.claude and its temporary files (only those that exist)."""
     own = [common.config_path(), common.hosts_path(), common.log_path()]
     temp = [common.state_path(), common.dump_path(), common.sends_path(), common.cc_dir(),
-            common.pulse_fw_path(), state_path()]
+            common.pulse_fw_path(), common.latiddo_info_path(), state_path()]
     return [p for p in own if p.exists()], [p for p in temp if p.exists()] + leftover_files()
 
 
@@ -1634,7 +1925,8 @@ def leftover_files():
     in the temp folder."""
     pid_tmp = re.compile(r"\.\d+\.tmp$")
     ours = [common.config_path(), common.hosts_path(), common.state_path(), common.dump_path(),
-            common.sends_path(), common.pulse_fw_path(), state_path(), common.settings_path()]
+            common.sends_path(), common.pulse_fw_path(), common.latiddo_info_path(), state_path(),
+            common.settings_path()]
     out = []
     for p in ours:
         if p.parent.is_dir():
@@ -1690,7 +1982,7 @@ def cmd_remove(yes=False):
     if has_line:
         lines = lines + [t("The Latiddo status line in {path} (a dated copy of the file first)",
                            path=common.settings_path())]
-    shortcuts = [p for p in shortcut_paths() if p.exists()]
+    shortcuts = [p for p in shortcut_paths() if p.exists()] + portal_shortcut_paths()
     if shortcuts:
         lines = lines + [t("The shortcut {path}", path=p) for p in shortcuts]
     if dest.is_dir():
@@ -1706,14 +1998,14 @@ def cmd_remove(yes=False):
             print(common.remove_hooks()[1])
         if has_line:
             print(common.remove_statusline()[1])
-        for p in remove_shortcut():
+        for p in remove_shortcut() + remove_portal_shortcuts():
             print(t("Removed the shortcut {path}.", path=p))
         n = delete_scripts(dest)
         for p in own + temp:
             n += 1 if delete_path(p) else 0
         print(t("Deleted {n} files of the bridge.", n=n))
         left = ([p for p in bridge_files()[0] + bridge_files()[1]] + ([dest] if dest.exists() else [])
-                + [p for p in shortcut_paths() if p.exists()])
+                + [p for p in shortcut_paths() if p.exists()] + portal_shortcut_paths())
         if not left:
             print(t("Nothing of the bridge is left on this computer."))
     print(t("This removes:"))
@@ -1787,6 +2079,16 @@ button:disabled{opacity:.5;cursor:default}
 .msg:empty{display:none}
 .bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 18px}
 footer{color:var(--muted);font-size:12.5px;margin-top:20px;word-break:break-all}
+.sec{display:flex;align-items:baseline;justify-content:space-between;margin:22px 2px 8px}
+.sec h2{font-size:13px;margin:0;color:var(--muted);font-weight:700;letter-spacing:.06em}
+.who{font-size:13px;color:var(--muted);margin-top:2px}
+.opt{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.opt b{font-weight:600;font-size:14px}.opt .hint{margin-top:2px}
+.lnk{margin-top:12px;font-size:14px}.lnk code{font-size:13px;background:var(--bg);padding:1px 5px;border-radius:5px}
+.foot2{display:flex;justify-content:flex-end;margin-top:10px}
+button.ghost{border-color:transparent;background:transparent;color:var(--bad);padding:6px 8px;font-size:14px}
+.add{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.found{margin-top:10px;font-size:14px}.found div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
 </style></head><body><main>
 <div class="top"><div><h1 id="h1"></h1><p class="sub" id="sub"></p></div>
 <div class="lang-sel" role="group" aria-label="Language"><button type="button" data-lang="en" lang="en">EN</button><button type="button" data-lang="es" lang="es">ES</button></div></div>
@@ -1799,10 +2101,9 @@ const T="__TOKEN__",$=id=>document.getElementById(id);
 const I18N_ES=__I18N__;
 let LANG="__LANG__",langSaved="__LANG_SAVED__";
 function t(s,v){let r=(LANG==="es"&&I18N_ES[s])||s;if(v)r=r.replace(/\{(\w+)\}/g,(m,k)=>(k in v?String(v[k]):m));return r}
-const DEV=[["pulse","Latiddo Pulse","Its IP, shown on the Pulse at startup (for example 192.168.1.50)."],
-  ["latiddo","Latiddo robot","Its name latiddo-xxxx.local or its IP, shown in the robot's portal under Ajustes."]];
 const SRC=__SOURCES__;
-let st=null,dirty=false,form=null;
+const CC={working:"working",needs_you:"needs you",done:"done",error:"error",end:"end",idle:"idle"};
+let st=null,form=null,dirty=false,info={},found=null,scanMsg="";
 async function call(path,body){
   const r=await fetch(path,body?{method:"POST",headers:{"Content-Type":"application/json","X-Latiddo-Token":T},body:JSON.stringify(body)}
                         :{headers:{"X-Latiddo-Token":T}});
@@ -1813,6 +2114,7 @@ function when(ts){const d=new Date(ts*1000),a=Math.max(0,Math.round(Date.now()/1
   const ago=a<60?t("{n} s ago",{n:a}):a<3600?t("{n} min ago",{n:Math.round(a/60)}):t("{n} h ago",{n:Math.round(a/3600)});
   return two(d.getHours())+":"+two(d.getMinutes())+":"+two(d.getSeconds())+" ("+ago+")"}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c])}
+const key=a=>String(a||"").trim().toLowerCase();
 function lastHtml(l){
   if(!l)return '<div class="last">'+t("Last send:")+' <b>'+t("none yet")+'</b></div>';
   const head=l.ok?'<span class="ok">✅ OK</span>':'<span class="bad">❌ '+esc(l.result)+'</span>';
@@ -1821,53 +2123,120 @@ function lastHtml(l){
   return h+'</div>';
 }
 // The last Claude Code event (hooks) sent to the device, if any
-const CC={working:"working",needs_you:"needs you",done:"done",error:"error",end:"end",idle:"idle"};
 function hookHtml(k){
   if(!k)return "";
   return '<div class="hint">'+t("Last Claude Code event:")+' '+(k.ok?'<span class="ok">✅</span>':'<span class="bad">❌</span>')+' '+
-    t("at {time}",{time:when(k.at)})+(k.state?' · '+esc(t(CC[k.state]||k.state)):"")+'</div>';
+    t("at {time}",{time:when(k.at)})+(k.state?' · '+esc(t(CC[k.state]||k.state)):"")+(k.project?' · '+esc(k.project):"")+'</div>';
 }
+function savedOf(a){return st.latiddos.find(x=>key(x.address)===key(a))}
 // the form keeps what is being typed when the language changes or the page refreshes
-function readForm(){if(!$("e-pulse"))return null;const f={};DEV.forEach(([id])=>{f[id]={enabled:$("e-"+id).checked,address:$("a-"+id).value}});return f}
+function fromState(){
+  form={pulse:{enabled:st.pulse.enabled,address:st.pulse.address},
+        latiddos:st.latiddos.map(d=>({address:d.address,enabled:d.enabled,project:d.project}))};
+  st.latiddos.forEach(d=>{info[key(d.address)]=d.info});
+}
+function touch(){dirty=true;$("saved").textContent=t("Not saved yet.")}
+function sw(id,on,label){return '<label class="switch">'+(label?'<span id="t-'+id+'">'+(on?t("On"):t("Off"))+'</span>':'')+
+  '<input type="checkbox" id="'+id+'"'+(on?" checked":"")+'><span class="sw"></span></label>'}
+function sends(i){const d=form.latiddos[i],s=savedOf(d.address);return s?lastHtml(s.last)+hookHtml(s.hook):""}
+function portalHtml(d){
+  const i=info[key(d.address)]||{},p=i.portal;
+  if(!p)return st.shortcuts?'<div class="lnk hint">'+t("Its portal shortcut comes once the bridge knows its name: press «Check».")+'</div>':"";
+  const link='<code>'+esc(p.url)+'</code>';
+  if(st.shortcuts&&p.name)return '<div class="lnk">'+t("Shortcut:")+' <b>«'+esc(p.name)+'»</b>, '+esc(t(st.where))+
+    '<br><span class="hint">'+t("Opens {url} in its own window: by its name, never its IP.",{url:link})+'</span></div>';
+  return '<div class="lnk hint">'+t("Its portal: {url}",{url:link})+'</div>';
+}
+function latiddoCard(d,i){
+  const n=info[key(d.address)]||{},who=[n.host,n.board,n.version].filter(Boolean).map(esc).join(" · ");
+  const old=d.project&&n.version&&n.extras===false?'<div class="hint bad">'+t("With {version} the project is not shown: update this Latiddo to 0.6.15.",{version:esc(n.version)})+'</div>':"";
+  return '<section class="card"><div class="head"><div><h2>'+esc(n.label||d.address)+'</h2>'+(who?'<div class="who">'+who+'</div>':'')+'</div>'+
+    sw("e-"+i,d.enabled,true)+'</div>'+
+    '<label class="addr" for="a-'+i+'">'+t("Address")+'</label><div class="row"><input type="text" id="a-'+i+'" value="'+esc(d.address)+
+    '" spellcheck="false" autocomplete="off"><button id="k-'+i+'">'+t("Check")+'</button></div>'+
+    '<div class="hint">'+t("Its name latiddo-xxxx.local or its IP, in your Latiddo's portal under Ajustes.")+'</div><div class="msg" id="m-'+i+'"></div>'+
+    '<div class="opt"><div><b>'+t("Project name in «working»")+'</b><div class="hint">'+
+    t("Only the name of the folder Claude Code works in (for example «latiddo-web»), never the path or your files. Only to this Latiddo.")+'</div></div>'+
+    sw("p-"+i,d.project,false)+'</div>'+old+portalHtml(d)+
+    '<div id="l-'+i+'">'+sends(i)+'</div><div class="foot2"><button class="ghost" id="r-'+i+'">'+t("Remove this Latiddo")+'</button></div></section>';
+}
+function addCard(){
+  const full=form.latiddos.length>=st.max;
+  let h='<section class="card"><div class="head"><h2>'+t(form.latiddos.length?"Add another Latiddo":"Add a Latiddo")+'</h2></div>';
+  if(full)h+='<div class="hint">'+t("There are already {n}, the most: remove one to add another.",{n:st.max})+'</div>';
+  else h+='<div class="add"><input type="text" id="add-a" placeholder="'+esc(t("latiddo-xxxx.local or its IP"))+'" spellcheck="false" autocomplete="off">'+
+    '<button id="add-b">'+t("Add")+'</button><button id="scan-b">'+t("Search the network")+'</button></div>';
+  h+='<div class="msg" id="add-m">'+scanMsg+'</div>';
+  if(found&&!full)h+='<div class="found">'+found.map((f,j)=>{const n=f.info||{},have=form.latiddos.some(d=>[key(d.address),key((info[key(d.address)]||{}).host)].some(k=>k&&(k===key(f.address)||k===key(f.ip))));
+    return '<div><span>'+[f.address,n.board,n.alias].filter(Boolean).map(esc).join(" · ")+'</span>'+
+      (have?'<span class="hint">'+t("already added")+'</span>':'<button id="f-'+j+'">'+t("Add")+'</button>')+'</div>'}).join("")+'</div>';
+  return h+'<div class="hint">'+t("Up to {n}. They all get your Claude usage and the Claude Code events at the same time.",{n:st.max})+'</div></section>';
+}
+function addLatiddo(a){
+  a=String(a||"").trim();const m=$("add-m");
+  if(!a){m.textContent=t("Type an IP or a device name first.");return}
+  if(form.latiddos.some(d=>key(d.address)===key(a))){m.textContent=t("«{address}» is already there.",{address:a});return}
+  if(form.latiddos.length>=st.max)return;
+  form.latiddos.push({address:a,enabled:true,project:false});scanMsg="";touch();render();check(form.latiddos.length-1);
+}
 function render(){
-  const f=dirty?readForm():null;
   document.documentElement.lang=LANG;document.title=t("Latiddo bridge");
   const w=t("Latiddo bridge").split(" ");$("h1").innerHTML=esc(w[0])+" <span>"+esc(w.slice(1).join(" "))+"</span>";$("sub").textContent=t("Where your Claude usage goes. The scheduled task reads these settings on its next run.");
   $("save").textContent=t("Save");
   document.querySelectorAll(".lang-sel button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.lang===LANG?"true":"false"));
-  $("cards").innerHTML=DEV.map(([id,name,hint])=>{const d=f?f[id]:st[id];return '<section class="card" id="c-'+id+'">'+
-    '<div class="head"><h2>'+t(name)+'</h2><label class="switch"><span id="t-'+id+'">'+(d.enabled?t("On"):t("Off"))+'</span>'+
-    '<input type="checkbox" id="e-'+id+'"'+(d.enabled?" checked":"")+'><span class="sw"></span></label></div>'+
-    '<label class="addr" for="a-'+id+'">'+t("Address")+'</label><div class="row"><input type="text" id="a-'+id+'" value="'+esc(d.address)+
-    '" spellcheck="false" autocomplete="off"><button id="k-'+id+'">'+t("Check")+'</button></div>'+
-    '<div class="hint">'+t(hint)+(st[id].env?' <b>'+t("An environment variable overrides it.")+'</b>':'')+'</div>'+
-    '<div class="msg" id="m-'+id+'"></div><div id="l-'+id+'"></div></section>'}).join("");
-  DEV.forEach(([id])=>{
-    $("e-"+id).onchange=e=>{$("t-"+id).textContent=e.target.checked?t("On"):t("Off");dirty=true;$("saved").textContent=t("Not saved yet.")};
-    $("a-"+id).oninput=()=>{dirty=true;$("saved").textContent=t("Not saved yet.")};
-    $("k-"+id).onclick=()=>check(id);
-    $("l-"+id).innerHTML=lastHtml(st[id].last)+hookHtml(st[id].hook);
+  const p=form.pulse;
+  $("cards").innerHTML='<section class="card"><div class="head"><h2>Latiddo Pulse</h2>'+sw("e-pulse",p.enabled,true)+'</div>'+
+    '<label class="addr" for="a-pulse">'+t("Address")+'</label><div class="row"><input type="text" id="a-pulse" value="'+esc(p.address)+
+    '" spellcheck="false" autocomplete="off"><button id="k-pulse">'+t("Check")+'</button></div>'+
+    '<div class="hint">'+t("Its IP, shown on the Pulse at startup (for example 192.168.1.50).")+(st.pulse.env?' <b>'+t("An environment variable overrides it.")+'</b>':'')+'</div>'+
+    '<div class="msg" id="m-pulse"></div><div id="l-pulse">'+lastHtml(st.pulse.last)+hookHtml(st.pulse.hook)+'</div></section>'+
+    '<div class="sec"><h2>LATIDDO · '+form.latiddos.length+'</h2></div>'+
+    (st.latiddo_env?'<div class="hint">'+t("An environment variable (LATIDDO_ROBOT) says where to send: it overrides these addresses.")+'</div>':'')+
+    form.latiddos.map(latiddoCard).join("")+addCard();
+  $("e-pulse").onchange=e=>{p.enabled=e.target.checked;$("t-e-pulse").textContent=p.enabled?t("On"):t("Off");touch()};
+  $("a-pulse").oninput=e=>{p.address=e.target.value;touch()};
+  $("k-pulse").onclick=()=>check("pulse");
+  form.latiddos.forEach((d,i)=>{
+    $("e-"+i).onchange=e=>{d.enabled=e.target.checked;$("t-e-"+i).textContent=d.enabled?t("On"):t("Off");touch()};
+    $("p-"+i).onchange=e=>{d.project=e.target.checked;touch()};
+    $("a-"+i).oninput=e=>{d.address=e.target.value;touch()};
+    $("k-"+i).onclick=()=>check(i);
+    $("r-"+i).onclick=()=>{form.latiddos.splice(i,1);touch();render()};
   });
+  if($("add-b")){$("add-b").onclick=()=>addLatiddo($("add-a").value);
+    $("add-a").onkeydown=e=>{if(e.key==="Enter")addLatiddo($("add-a").value)};$("scan-b").onclick=scan}
+  if(found)found.forEach((f,j)=>{const b=$("f-"+j);if(b)b.onclick=()=>{info[key(f.address)]=f.info;addLatiddo(f.address)}});
   $("foot").innerHTML=esc(t("Bridge {v} · settings in {path}",{v:st.version,path:st.config}))+
     "<br>"+esc(t("This page only works on this computer. It closes by itself 15 min after you close it."));
 }
-function refreshLast(){DEV.forEach(([id])=>{const el=$("l-"+id);if(el)el.innerHTML=lastHtml(st[id].last)+hookHtml(st[id].hook)})}
-async function load(first){try{st=await call("/api/state");if(first||!dirty)render();else refreshLast()}
+function refreshLast(){
+  const el=$("l-pulse");if(el)el.innerHTML=lastHtml(st.pulse.last)+hookHtml(st.pulse.hook);
+  form.latiddos.forEach((d,i)=>{const e=$("l-"+i);if(e)e.innerHTML=sends(i)});
+}
+async function load(first){try{st=await call("/api/state");const typing=$("add-a")&&$("add-a").value;if(first||(!dirty&&!typing)){fromState();render()}else refreshLast()}
   catch(e){$("saved").textContent=t("The bridge settings server is not running.")}}
-async function check(id){
-  $("m-"+id).textContent=t("Checking…");
-  const j=await call("/api/check",{id,address:$("a-"+id).value});
-  $("m-"+id).innerHTML=(j.ok?'<span class="ok">✅ ':'<span class="bad">❌ ')+esc(j.message||j.error)+'</span>';
+async function check(i){
+  const pulse=i==="pulse",m=$("m-"+i),d=pulse?form.pulse:form.latiddos[i];
+  m.textContent=t("Checking…");
+  const j=await call("/api/check",{id:pulse?"pulse":"latiddo",address:d.address});
+  if(j.info){info[key(d.address)]=j.info;render()}
+  $("m-"+i).innerHTML=(j.ok?'<span class="ok">✅ ':'<span class="bad">❌ ')+esc(j.message||j.error)+'</span>';
+}
+async function scan(){
+  const b=$("scan-b");b.disabled=true;$("add-m").textContent=t("Searching the network (about 10 s)…");
+  try{const j=await call("/api/scan",{});found=j.found||null;scanMsg=esc(j.ok?j.message:j.error)}
+  catch(e){scanMsg=esc(t("The bridge settings server is not running."))}
+  render();
 }
 $("save").onclick=async()=>{
-  $("save").disabled=true;const j=await call("/api/config",readForm());$("save").disabled=false;
+  $("save").disabled=true;const j=await call("/api/config",form);$("save").disabled=false;
   $("saved").innerHTML=j.ok?'<span class="ok">✅ '+esc(j.message)+'</span>':'<span class="bad">❌ '+esc(j.error)+'</span>';
-  if(j.ok){dirty=false;load(true)}
+  if(j.ok){dirty=false;const keep=$("saved").innerHTML;await load(true);$("saved").innerHTML=keep}
 };
 // EN / ES: translated at once (no reload) and saved in latiddo.json, for the console and the log too
 document.querySelectorAll(".lang-sel button").forEach(b=>b.onclick=async()=>{
   const l=b.dataset.lang;if(l===LANG&&l===langSaved)return;
-  LANG=l;langSaved=l;const keep=$("saved").textContent;render();$("saved").textContent=keep;
+  LANG=l;langSaved=l;const keep=$("saved").innerHTML;render();$("saved").innerHTML=keep;
   await call("/api/lang",{lang:l});
 });
 load(true);setInterval(()=>{if(!document.hidden)load(false)},10000);
@@ -1876,89 +2245,189 @@ load(true);setInterval(()=>{if(!document.hidden)load(false)},10000);
 
 # Texts of the page that only the JavaScript uses: listed here so the translation check finds them
 PAGE_TEXTS = ("Latiddo bridge", "Where your Claude usage goes. The scheduled task reads these settings on its next run.",
-              "Save", "Latiddo robot", "On", "Off", "Address", "Check",
+              "Save", "On", "Off", "Address", "Check",
               "Its IP, shown on the Pulse at startup (for example 192.168.1.50).",
-              "Its name latiddo-xxxx.local or its IP, shown in the robot's portal under Ajustes.",
+              "Its name latiddo-xxxx.local or its IP, in your Latiddo's portal under Ajustes.",
               "An environment variable overrides it.", "Not saved yet.", "Last send:", "none yet", "at {time}",
               "Last successful send:", "never", "{n} s ago", "{n} min ago", "{n} h ago",
               "Bridge {v} · settings in {path}",
               "This page only works on this computer. It closes by itself 15 min after you close it.",
               "The bridge settings server is not running.", "Checking…",
               "scheduled task", "status line", "test",
-              "Last Claude Code event:", "working", "needs you", "done", "error", "end", "idle")
+              "Last Claude Code event:", "working", "needs you", "done", "error", "end", "idle",
+              "Its portal shortcut comes once the bridge knows its name: press «Check».",
+              "Shortcut:", "in the Start menu", "in Applications", "in the applications menu",
+              "Opens {url} in its own window: by its name, never its IP.", "Its portal: {url}",
+              "With {version} the project is not shown: update this Latiddo to 0.6.15.",
+              "Project name in «working»",
+              "Only the name of the folder Claude Code works in (for example «latiddo-web»), never the path or your "
+              "files. Only to this Latiddo.",
+              "Remove this Latiddo", "Add another Latiddo", "Add a Latiddo",
+              "There are already {n}, the most: remove one to add another.",
+              "latiddo-xxxx.local or its IP", "Add", "Search the network", "already added",
+              "Up to {n}. They all get your Claude usage and the Claude Code events at the same time.",
+              "Type an IP or a device name first.", "«{address}» is already there.",
+              "An environment variable (LATIDDO_ROBOT) says where to send: it overrides these addresses.",
+              "Searching the network (about 10 s)…")
+
+
+BOARD_NAMES = {"latiddo-proto": "DIY", "latiddo-waveshare-154": "Waveshare"}   # "board" in /api/status
+
+
+def latiddo_card_info(address, info=None):
+    """What the page shows of a Latiddo: from its /api/status, kept by the bridge."""
+    info = common.latiddo_info(address) if info is None else info
+    host = portal_host(address, info)
+    return {"label": latiddo_label(address, info), "host": str(info.get("host") or ""),
+            "alias": str(info.get("alias") or ""),
+            "board": BOARD_NAMES.get(str(info.get("board") or ""), str(info.get("board") or "")),
+            "version": str(info.get("version") or ""),
+            "extras": common.fw_at_least(info.get("version"), common.LATIDDO_EXTRAS_FW) if info.get("version") else None,
+            "portal": {"url": f"http://{host}/"} if host else None}
+
+
+def portal_where():
+    """Where the portal shortcuts are, in English (the page translates it)."""
+    if os.name == "nt":
+        return "in the Start menu"
+    if sys.platform == "darwin":
+        return "in Applications"
+    return "in the applications menu"
 
 
 def settings_state():
     cfg = common.load_json(common.config_path(), {})
     sends = common.load_json(common.sends_path(), {})
 
-    def dev(id_, address, enabled, env):
-        last = sends.get(id_) if isinstance(sends.get(id_), dict) else None
-        hook = sends.get("hook_" + id_) if isinstance(sends.get("hook_" + id_), dict) else None
-        return {"address": address, "enabled": enabled, "env": env, "last": last, "hook": hook}
+    def rec(key):
+        return sends.get(key) if isinstance(sends.get(key), dict) else None
     pulse_ip = common.normalize_ip(cfg.get("ip") or "")
-    robot = common.normalize_ip(cfg.get("robot") or "")
+    latiddos = common.config_latiddos(cfg)
+    names = {e["address"].lower(): e["name"] for e in portal_entries(latiddos)}
+    out = []
+    for i, d in enumerate(latiddos):
+        id_ = common.latiddo_id(d["address"])
+        card = latiddo_card_info(d["address"])
+        if card["portal"] and d["address"].lower() in names:
+            card["portal"]["name"] = names[d["address"].lower()]
+        out.append({"address": d["address"], "enabled": d["enabled"], "project": d["project"],
+                    # a bridge 1.3 kept the one robot as "latiddo"
+                    "last": rec(id_) or (rec("latiddo") if i == 0 else None),
+                    "hook": rec("hook_" + id_) or (rec("hook_latiddo") if i == 0 else None),
+                    "info": card})
     return {"version": common.BRIDGE_VERSION, "config": str(common.config_path()),
-            "lang": common.lang(), "lang_saved": common.saved_lang(),
-            "pulse": dev("pulse", pulse_ip, bool(pulse_ip) and common.pulse_enabled(cfg),
-                         bool(os.environ.get("LATIDDO_IP"))),
-            "latiddo": dev("latiddo", robot, common.robot_enabled(cfg),
-                           bool(os.environ.get("LATIDDO_ROBOT")))}
+            "lang": common.lang(), "lang_saved": common.saved_lang(), "max": common.MAX_LATIDDOS,
+            "shortcuts": installed_script().exists() or bool(portal_shortcut_paths()), "where": portal_where(),
+            "pulse": {"address": pulse_ip, "enabled": bool(pulse_ip) and common.pulse_enabled(cfg),
+                      "env": bool(os.environ.get("LATIDDO_IP")), "last": rec("pulse"), "hook": rec("hook_pulse")},
+            "latiddos": out, "latiddo_env": bool(os.environ.get("LATIDDO_ROBOT"))}
+
+
+def join_names(names):
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " " + t("and") + " " + names[-1]
 
 
 def settings_save(body):
-    """Body {"pulse": {"enabled", "address"}, "latiddo": {...}} -> (ok, message). Keeps every
-    other key of the config (password, claude_path, hostname, lang)."""
+    """Body {"pulse": {"enabled", "address"}, "latiddos": [{"address", "enabled", "project"}]} ->
+    (ok, message). Keeps every other key of the config (password, claude_path, hostname, lang).
+    Nothing is saved when something is wrong."""
     cfg = common.load_json(common.config_path(), {})
-    names = {"pulse": "Latiddo Pulse", "latiddo": t("Latiddo robot")}
-    for id_, key in (("pulse", "ip"), ("latiddo", "robot")):
-        d = body.get(id_)
-        if not isinstance(d, dict):
-            continue
+    d = body.get("pulse")
+    if isinstance(d, dict):
         address = common.normalize_ip(d.get("address") or "")
         enabled = d.get("enabled") is True
         if enabled and not address:
-            return False, t("{name}: type its address to switch it on.", name=names[id_])
+            return False, t("{name}: type its address to switch it on.", name="Latiddo Pulse")
         if address and not ADDRESS_RE.match(address):
-            return False, t("{name}: «{address}» is not an IP or a device name.", name=names[id_], address=address)
+            return False, t("{name}: «{address}» is not an IP or a device name.", name="Latiddo Pulse", address=address)
         if address:
-            cfg[key] = address
+            cfg["ip"] = address
         else:
-            cfg.pop(key, None)
-        if id_ == "pulse":
-            if enabled:
-                cfg.pop("pulse_enabled", None)
-            else:
-                cfg["pulse_enabled"] = False
+            cfg.pop("ip", None)
+        if enabled:
+            cfg.pop("pulse_enabled", None)
         else:
-            cfg["robot_enabled"] = enabled
+            cfg["pulse_enabled"] = False
+    items = body.get("latiddos")
+    latiddos = None
+    if isinstance(items, list):
+        if len(items) > common.MAX_LATIDDOS:
+            return False, t("At most {n} Latiddo.", n=common.MAX_LATIDDOS)
+        latiddos, seen = [], set()
+        for it in items:
+            if not isinstance(it, dict):
+                return False, "Bad request"
+            address = common.normalize_ip(it.get("address") or "")
+            if not address:
+                return False, t("A Latiddo has no address: type it, or remove that Latiddo.")
+            if not ADDRESS_RE.match(address):
+                return False, t("{name}: «{address}» is not an IP or a device name.", name="Latiddo", address=address)
+            host = str(common.latiddo_info(address).get("host") or "").lower()
+            if address.lower() in seen or host and host in seen:
+                return False, t("«{address}» is twice.", address=address)
+            seen.update(x for x in (address.lower(), host) if x)
+            latiddos.append({"address": address, "enabled": it.get("enabled") is True,
+                             "project": it.get("project") is True})
+        common.set_config_latiddos(cfg, latiddos)
     common.save_json_atomic(common.config_path(), cfg, indent=2)
-    on = [names[i] for i in ("pulse", "latiddo")
-          if (common.pulse_enabled(cfg) and cfg.get("ip") if i == "pulse" else common.robot_enabled(cfg))]
+    extra = ""
+    if latiddos is not None:
+        for it in latiddos:   # the name and alias of a Latiddo just added, for its card and its shortcut
+            if not common.latiddo_info(it["address"]).get("host"):
+                status = common.fetch_json(it["address"], "/api/status", 3)
+                if common.is_robot(status):
+                    common.remember_latiddo(it["address"], status)
+        if installed_script().exists() or portal_shortcut_paths():
+            made, problem = sync_portal_shortcuts(portal_entries(latiddos))
+            if problem:
+                extra = " " + t("The portal shortcuts were not added ({error}). Open the portal in your browser by its name, "
+                                "latiddo-xxxx.local.", error=problem)
+    on = (["Latiddo Pulse"] if common.pulse_enabled(cfg) and cfg.get("ip") else []) + \
+         [latiddo_label(x["address"]) for x in common.config_latiddos(cfg) if x["enabled"]]
     if not on:
-        return True, t("Saved. Nothing is sent now.")
-    return True, t("Saved. Sending to: {devices}.", devices=(" " + t("and") + " ").join(on))
+        return True, t("Saved. Nothing is sent now.") + extra
+    return True, t("Saved. Sending to: {devices}.", devices=join_names(on)) + extra
 
 
 def settings_check(id_, address):
-    """Is there a Pulse / robot at `address`? -> (ok, message)."""
+    """Is there a Pulse / Latiddo at `address`? -> (ok, message, info of a Latiddo or None)."""
     address = common.normalize_ip(address or "")
     if not address or not ADDRESS_RE.match(address):
-        return False, t("Type an IP or a device name first.")
+        return False, t("Type an IP or a device name first."), None
     if id_ == "pulse":
         st, d = probe(address)
         if st == "ok":
-            return True, t("Latiddo Pulse found ({label}).", label=device_label(d))
+            return True, t("Latiddo Pulse found ({label}).", label=device_label(d)), None
         return False, (t("No answer: check the address and that this computer is on the same network.")
-                       if st == "down" else t("It answered, but it is not a Latiddo Pulse."))
+                       if st == "down" else t("It answered, but it is not a Latiddo Pulse.")), None
     st, d = probe_robot(address)
-    if st == "ok":
-        return True, t("Latiddo robot found ({label}).", label=robot_label(d))
-    if st == "old":
-        return False, t("It is a Latiddo robot, but its firmware cannot take Claude data yet: update it.")
+    if st in ("ok", "old"):
+        info = latiddo_card_info(address, common.remember_latiddo(address, d))
+        if st == "ok":
+            return True, t("Latiddo found ({label}).", label=robot_label(d)), info
+        return False, t("It is a Latiddo, but its firmware cannot take Claude data yet: update it."), info
     if st == "other":
-        return False, t("It answered, but it is not a Latiddo robot.")
-    return False, t("No answer: check the address and that this computer is on the same network.")
+        return False, t("It answered, but it is not a Latiddo."), None
+    return False, t("No answer: check the address and that this computer is on the same network."), None
+
+
+def settings_scan():
+    """The Latiddo on the local network (mDNS and the local /24, about 10 s) -> (ok, message, list)."""
+    me = local_ipv4()
+    if not me:
+        return False, t("This computer is not on a network."), None
+    _scan_cache.pop(me, None)
+    found = []
+    for ip, status in scan_all(me)[1]:
+        host = str((status or {}).get("host") or "").strip().lower()
+        address = host if host and not common.is_ip(host) and host != "latiddo.local" else ip
+        info = latiddo_card_info(address, common.remember_latiddo(address, status))
+        found.append({"address": address, "ip": ip, "info": info})
+    if not found:
+        return True, t("No Latiddo found on {net}.1-254.", net=me.rsplit(".", 1)[0]), found
+    return True, t("{n} found.", n=len(found)), found
 
 
 def make_settings_handler(port, token):
@@ -2040,16 +2509,25 @@ def make_settings_handler(port, token):
                 body = None
             if not isinstance(body, dict):
                 return self.reply(400, {"ok": False, "error": "Bad request"})
+            extra = {}
             if self.path == "/api/config":
                 ok, msg = settings_save(body)
             elif self.path == "/api/check" and body.get("id") in ("pulse", "latiddo"):
-                ok, msg = settings_check(body["id"], body.get("address"))
+                ok, msg, info = settings_check(body["id"], body.get("address"))
+                if info is not None:
+                    extra["info"] = info
+            elif self.path == "/api/scan":
+                ok, msg, found = settings_scan()
+                if found is not None:
+                    extra["found"] = found
             elif self.path == "/api/lang" and body.get("lang") in ("en", "es", ""):
                 common.set_lang(body["lang"])
                 ok, msg = True, "OK"
             else:
                 return self.reply(404, {"ok": False, "error": "Not found"})
-            return self.reply(200, {"ok": True, "message": msg} if ok else {"ok": False, "error": msg})
+            out = {"ok": True, "message": msg} if ok else {"ok": False, "error": msg}
+            out.update(extra)
+            return self.reply(200, out)
 
     return Handler
 
@@ -2130,10 +2608,10 @@ def cmd_settings(port, open_browser=True):
 
 def main():
     common.lang_from_argv(sys.argv[1:])
-    parser = argparse.ArgumentParser(description=t("Latiddo bridge - poll `claude -p /usage` for the Pulse and the robot"))
+    parser = argparse.ArgumentParser(description=t("Latiddo bridge - poll `claude -p /usage` for the Pulse and Latiddo"))
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--setup", action="store_true",
-                       help=t("find the Pulse and/or the Latiddo robot, check Claude Code and schedule this script"))
+                       help=t("find the Pulse and/or Latiddo, check Claude Code and schedule this script"))
     group.add_argument("--remove", action="store_true", help=t("remove the scheduled task"))
     group.add_argument("--test", action="store_true", help=t("query, show the result and send it"))
     group.add_argument("--install-task", action="store_true", help=t("same as --setup --yes"))
@@ -2141,7 +2619,8 @@ def main():
     group.add_argument("--settings", action="store_true",
                        help=t("open the settings page (only on this computer): devices on/off, addresses, last sends"))
     parser.add_argument("--ip", help=t("Latiddo Pulse IP, for example 192.168.1.50"))
-    parser.add_argument("--robot", help=t("Latiddo robot address: latiddo-xxxx.local or its IP"))
+    parser.add_argument("--robot", action="append",
+                        help=t("a Latiddo's address: latiddo-xxxx.local or its IP (up to 4 times)"))
     parser.add_argument("--devices", choices=sorted(DEVICES_ARG),
                         help=t("--setup: which devices get the data (default: ask, or what is configured)"))
     parser.add_argument("--lang", choices=["es", "en", "auto"],
@@ -2158,6 +2637,8 @@ def main():
                         help=t("--setup also adds the Claude Code status line"))
     parser.add_argument("--with-hooks", action="store_true",
                         help=t("--setup also adds the Claude Code hooks (live status on the Pulse)"))
+    parser.add_argument("--with-project", action="store_true",
+                        help=t("--setup: Latiddo also shows the project's folder name while Claude Code works"))
     opts = parser.parse_args()
     try:  # never crash printing claude's output on a cp1252/cp850 console
         sys.stdout.reconfigure(errors="replace")
@@ -2169,7 +2650,8 @@ def main():
     if opts.setup or opts.install_task:
         return cmd_setup(opts.ip, opts.minutes, opts.claude_path, yes=opts.yes or opts.install_task,
                          dry_run=opts.dry_run, with_statusline=opts.with_statusline,
-                         with_hooks=opts.with_hooks, robot_arg=opts.robot, devices_arg=opts.devices)
+                         with_hooks=opts.with_hooks, robot_arg=opts.robot, devices_arg=opts.devices,
+                         with_project=opts.with_project)
     if opts.remove or opts.uninstall_task:
         return cmd_remove(yes=opts.yes or opts.uninstall_task)
     if opts.test:

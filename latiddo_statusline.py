@@ -9,26 +9,28 @@ Claude Code runs this script as its status line command and sends session
 data as JSON on stdin. The script reads rate_limits.five_hour and
 rate_limits.seven_day from that JSON and POSTs them to
 http://<ip>/api/update on a Latiddo Pulse device on your local network, and/or
-to http://<robot>/api/claude on a Latiddo robot (same JSON). Each destination is
-optional (~/.claude/latiddo.json: "ip" and "pulse_enabled" for the Pulse, "robot"
-and "robot_enabled" for the robot); both are sent to at once, so one that does
-not answer never delays the other.
+to http://<address>/api/claude on up to 4 Latiddo (same JSON). Each destination is
+optional (~/.claude/latiddo.json: "ip" and "pulse_enabled" for the Pulse, "latiddos"
+for the Latiddo, 1.4; "robot" and "robot_enabled", the first one, for earlier
+versions); all are sent to at once, so one that does not answer never delays the others.
 
 It only uses the official status line input. It does NOT read credentials or
 tokens, does NOT call any Anthropic API, and only uses the Python standard
 library (Windows, macOS, Linux).
 
-It is also the Claude Code hook for the live status on the Pulse and the robot (working /
+It is also the Claude Code hook for the live status on the Pulse and each Latiddo (working /
 needs you / done): `--hook` reads the hook JSON on stdin and POSTs only the event name, the
 state, a short hash of the session id, the time and the bridge version to
-http://<ip>/claude-state (Pulse) and http://<robot>/api/claude-state (robot), at the same time.
-Never the prompt, tool input or output, paths or any other content. It is quick (0.6 s to the
-Pulse; to the robot 3.5 s and one retry at once, within 8 s, as its Wi-Fi sleeps in standby; the
-robot's kept IP), prints nothing and always exits with code 0. The last state of each session is
-kept in the temp folder (latiddo_cc), and every run (2 min) the poller sends the robot, and a Pulse
-with firmware 3.18.0 or newer, a snapshot of all of them, so each ends what is no longer live.
-Every hook to the robot and to the Pulse also carries src, 8 hex of a hash of this PC (never its
-name), so a snapshot only ends this PC's sessions (a Pulse before 3.18.0 ignores it).
+http://<ip>/claude-state (Pulse) and http://<address>/api/claude-state (each Latiddo), at the
+same time. To a Latiddo also (1.4) "auto": true in a turn Claude Code started by itself, and,
+only when its "project" switch is on (off by default), the name of the session's folder (never
+the path). Never the prompt, tool input or output, paths or any other content. It is quick (0.6 s
+to the Pulse; to a Latiddo 3.5 s and one retry at once, within 8 s, as its Wi-Fi sleeps in
+standby; its kept IP), prints nothing and always exits with code 0. The last state of each
+session is kept in the temp folder (latiddo_cc), and every run (2 min) the poller sends each
+Latiddo, and a Pulse with firmware 3.18.0 or newer, a snapshot of all of them, so each ends what is
+no longer live. Every hook to a Latiddo and to the Pulse also carries src, 8 hex of a hash of this
+PC (never its name), so a snapshot only ends this PC's sessions (a Pulse before 3.18.0 ignores it).
 
 Usage:
   (status line)  python latiddo_statusline.py           < JSON on stdin
@@ -57,7 +59,7 @@ from pathlib import Path
 # Version of the bridge (both scripts and the installers): the ONLY place where it is set.
 # Sent in every update so the Pulse can say when a newer one is published (it never updates
 # anything by itself); tools/make-release.py copies it to latest.json.
-BRIDGE_VERSION = "1.3.3"
+BRIDGE_VERSION = "1.4.0"
 SCRIPT_NAME = "latiddo_statusline.py"
 DEVICE_IDS = ("latiddo",)  # "device" in /api/status
 NET_TIMEOUT = 1.5          # seconds (status line, tests)
@@ -180,13 +182,11 @@ I18N_ES = {
     "Latiddo bridge": "Puente Latiddo",
     "Where your Claude usage goes. The scheduled task reads these settings on its next run.": "Adónde va tu uso de Claude. La tarea programada lee estos ajustes en su siguiente ejecución.",
     "Save": "Guardar",
-    "Latiddo robot": "Robot Latiddo",
     "On": "Activado",
     "Off": "Desactivado",
     "Address": "Dirección",
     "Check": "Comprobar",
     "Its IP, shown on the Pulse at startup (for example 192.168.1.50).": "Su IP, la que muestra el Pulse al arrancar (por ejemplo 192.168.1.50).",
-    "Its name latiddo-xxxx.local or its IP, shown in the robot's portal under Ajustes.": "Su nombre latiddo-xxxx.local o su IP, en el portal del robot, en Ajustes.",
     "An environment variable overrides it.": "Una variable de entorno manda sobre este valor.",
     "Not saved yet.": "Sin guardar todavía.",
     "Last send:": "Último envío:",
@@ -218,8 +218,6 @@ I18N_ES = {
     "session": "sesión",
     "week": "semana",
     "Looking for your Latiddo Pulse...": "Buscando tu Latiddo Pulse...",
-    "Looking for your Latiddo robot...": "Buscando tu robot Latiddo...",
-    "The test was sent, but the robot does not show it as live. Check its portal (Hoy → Claude).": "La prueba se ha enviado, pero el robot no la muestra en vivo. Mira su portal (Hoy → Claude).",
     "Checking Claude Code ({path}) ...": "Comprobando Claude Code ({path})...",
     "Claude Code did not answer in time. Run `claude` once to finish any first-run steps, then run the command again.": "Claude Code no ha respondido a tiempo. Ejecuta `claude` una vez para terminar los pasos de la primera vez y vuelve a ejecutar el comando.",
     "The test was sent, but the Pulse does not show it as active. Check the device screen.": "La prueba se ha enviado, pero el Pulse no la muestra como activa. Mira la pantalla del aparato.",
@@ -236,13 +234,10 @@ I18N_ES = {
     "FAILED:": "FALLO:",
     "not parsed": "no se ha podido leer",
     "{name}: {pct}% used, resets '{text}' ({zone}) -> {when}": "{name}: {pct} % usado, se reinicia '{text}' ({zone}) -> {when}",
-    "No device. Use --ip <Pulse IP>, --robot <robot address>, LATIDDO_IP or {path}": "No hay ningún aparato. Usa --ip <IP del Pulse>, --robot <dirección del robot>, LATIDDO_IP o {path}",
     "Could not reach a Latiddo Pulse at {ip}. Check the IP shown on the device and that this computer is on the same network.": "No se ha podido conectar con un Latiddo Pulse en {ip}. Revisa la IP que muestra el aparato y que este ordenador está en la misma red.",
     "No Latiddo Pulse found on this network. Run again with --ip <the IP shown on the device screen at startup>.": "No se ha encontrado ningún Latiddo Pulse en esta red. Vuelve a ejecutarlo con --ip <la IP que muestra la pantalla del aparato al arrancar>.",
     "not found automatically.": "no se ha encontrado automáticamente.",
-    "No Latiddo robot found on this network. Run again with --robot <its address: latiddo-xxxx.local or its IP, shown in its portal under Ajustes>.": "No se ha encontrado ningún robot Latiddo en esta red. Vuelve a ejecutarlo con --robot <su dirección: latiddo-xxxx.local o su IP, en su portal, en Ajustes>.",
     "Test send to {url} failed: {result}.": "La prueba a {url} ha fallado: {result}.",
-    "The robot received the test: session {s}%, weekly {w}% (its Claude screen and portal show it as live).": "El robot ha recibido la prueba: sesión {s} %, semanal {w} % (su pantalla de Claude y su portal lo muestran en vivo).",
     "Both": "Los dos",
     "Claude Code (the `claude` command) was not found on this computer.\nInstall it from https://claude.com/claude-code\n  Windows (PowerShell):  irm https://claude.ai/install.ps1 | iex\n  macOS / Linux:         curl -fsSL https://claude.ai/install.sh | bash\nIf it is already installed somewhere else, add --claude-path <path to claude>.\nThen close this window, open a new terminal window and run the command again\n(it will offer to sign in to Claude Code).": "No se ha encontrado Claude Code (el comando `claude`) en este ordenador.\nInstálalo desde https://claude.com/claude-code\n  Windows (PowerShell):  irm https://claude.ai/install.ps1 | iex\n  macOS / Linux:         curl -fsSL https://claude.ai/install.sh | bash\nSi ya está instalado en otro sitio, añade --claude-path <ruta de claude>.\nDespués cierra esta ventana, abre una ventana de terminal nueva y vuelve a ejecutar el comando\n(te ofrecerá iniciar sesión en Claude Code).",
     "Claude Code is not signed in. Run `claude`, sign in with your claude.ai account, type /exit, then run the command again.": "Claude Code no tiene la sesión iniciada. Ejecuta `claude`, inicia sesión con tu cuenta de claude.ai, escribe /exit y vuelve a ejecutar el comando.",
@@ -260,18 +255,12 @@ I18N_ES = {
     " The status line still uses it.": " La status line todavía lo usa.",
     "Saved. Nothing is sent now.": "Guardado. Ahora no se envía nada.",
     "Type an IP or a device name first.": "Escribe primero una IP o un nombre de aparato.",
-    "Latiddo robot found ({label}).": "Robot Latiddo encontrado ({label}).",
-    "It is a Latiddo robot, but its firmware cannot take Claude data yet: update it.": "Es un robot Latiddo, pero su firmware aún no admite los datos de Claude: actualízalo.",
-    "It answered, but it is not a Latiddo robot.": "Ha respondido, pero no es un robot Latiddo.",
     "Ports {a}-{b} are busy. Run again with --port <another port>.": "Los puertos {a}-{b} están ocupados. Vuelve a ejecutarlo con --port <otro puerto>.",
-    "Latiddo bridge - poll `claude -p /usage` for the Pulse and the robot": "Puente Latiddo: consulta `claude -p /usage` para el Pulse y el robot",
-    "find the Pulse and/or the Latiddo robot, check Claude Code and schedule this script": "busca el Pulse y/o el robot Latiddo, comprueba Claude Code y programa este script",
     "remove the scheduled task": "quita la tarea programada",
     "query, show the result and send it": "consulta, muestra el resultado y lo envía",
     "same as --setup --yes": "igual que --setup --yes",
     "same as --remove --yes": "igual que --remove --yes",
     "open the settings page (only on this computer): devices on/off, addresses, last sends": "abre la página de ajustes (solo en este ordenador): aparatos activados, direcciones, últimos envíos",
-    "Latiddo robot address: latiddo-xxxx.local or its IP": "dirección del robot Latiddo: latiddo-xxxx.local o su IP",
     "--setup: which devices get the data (default: ask, or what is configured)": "--setup: qué aparatos reciben los datos (por defecto: pregunta, o lo configurado)",
     "--settings: port on 127.0.0.1 (default {port})": "--settings: puerto en 127.0.0.1 (por defecto {port})",
     "--settings: do not open the browser": "--settings: no abrir el navegador",
@@ -292,12 +281,8 @@ I18N_ES = {
     "Cancelled. Nothing was changed.": "Cancelado. No se ha cambiado nada.",
     "Type the IP shown on the device (or press Enter to cancel): ": "Escribe la IP que muestra el aparato (o pulsa Enter para cancelar): ",
     "{ip} is not a Latiddo Pulse or did not answer. Try again.": "{ip} no es un Latiddo Pulse o no ha respondido. Vuelve a intentarlo.",
-    "{address} is a Latiddo robot ({label}), but its firmware cannot take Claude data yet (no /api/claude). Update the robot and try again.": "{address} es un robot Latiddo ({label}), pero su firmware aún no admite los datos de Claude (no tiene /api/claude). Actualiza el robot y vuelve a intentarlo.",
-    "answered, but it is not a Latiddo robot": "ha respondido, pero no es un robot Latiddo",
     "did not answer": "no ha respondido",
-    "{address} {what}. Use the address shown in the robot's portal (Ajustes: latiddo-xxxx.local, or its IP) and check that this computer is on the same network.": "{address} {what}. Usa la dirección que muestra el portal del robot (Ajustes: latiddo-xxxx.local, o su IP) y comprueba que este ordenador está en la misma red.",
     "found {name}": "encontrado {name}",
-    "Type the robot's address, latiddo-xxxx.local or its IP (in its portal, under Ajustes), or press Enter to cancel: ": "Escribe la dirección del robot, latiddo-xxxx.local o su IP (en su portal, en Ajustes), o pulsa Enter para cancelar: ",
     "Type 1, 2 or 3 [{key}]: ": "Escribe 1, 2 o 3 [{key}]: ",
     "Please type 1, 2 or 3.": "Escribe 1, 2 o 3, por favor.",
     "Claude Code will open: sign in with your claude.ai account, then type /exit to come back here.": "Se abrirá Claude Code: inicia sesión con tu cuenta de claude.ai y después escribe /exit para volver aquí.",
@@ -318,12 +303,9 @@ I18N_ES = {
     "Removed the systemd user timer {name}.": "Temporizador de usuario de systemd {name} quitado.",
     "Removed the crontab line.": "Línea del crontab quitada.",
     "Latiddo Pulse found at {ip} ({label}).": "Latiddo Pulse encontrado en {ip} ({label}).",
-    "Latiddo robot found at {ip} ({label}).": "Robot Latiddo encontrado en {ip} ({label}).",
     "the Pulse switched off (its IP is kept, if any)": "el Pulse desactivado (se conserva su IP, si la hay)",
-    "robot {address}": "robot {address}",
     "Add the Claude Code status line to {path} (only if no other status line is set)": "Añadir la status line de Claude Code a {path} (solo si no hay otra status line)",
     "Add Claude Code hooks to {path} for the live status (working / needs you / done). Your other hooks and settings are kept; a backup is made first": "Añadir los hooks de Claude Code a {path} para el estado en vivo (trabajando / te necesita / hecho). Tus otros hooks y ajustes se mantienen; antes se hace una copia de seguridad",
-    "Send a test update to the Pulse and the robot and check that it arrived": "Enviar una prueba al Pulse y al robot y comprobar que llega",
     "Plan:": "Plan:",
     "Copied the bridge scripts to {dest}.": "Scripts del puente copiados a {dest}.",
     "Settings page (switch each device on or off, change its address, language): {cmd}": "Página de ajustes (activar o desactivar cada aparato, cambiar su dirección, idioma): {cmd}",
@@ -336,7 +318,6 @@ I18N_ES = {
     "found it at {ip}": "encontrado en {ip}",
     "found more than one:": "hay más de uno:",
     "More than one device found. Run again with --ip <ip>.": "Hay más de un aparato. Vuelve a ejecutarlo con --ip <ip>.",
-    "More than one robot found. Run again with --robot <address>.": "Hay más de un robot. Vuelve a ejecutarlo con --robot <dirección>.",
     "Output of claude -p /usage:": "Salida de claude -p /usage:",
     "Neither systemd (user) nor crontab is available. Run this script every {n} min with your own scheduler:": "No hay systemd (de usuario) ni crontab. Ejecuta este script cada {n} min con tu propio programador:",
     "Removed the scheduled task '{name}'.": "Tarea programada '{name}' quitada.",
@@ -345,27 +326,20 @@ I18N_ES = {
     "No LaunchAgent was found.": "No se ha encontrado ningún LaunchAgent.",
     "No timer or crontab line was found.": "No se ha encontrado ningún temporizador ni línea del crontab.",
     "Pulse ip {ip}": "IP del Pulse {ip}",
-    "the robot switched off (its address is kept)": "el robot desactivado (se conserva su dirección)",
     "Send a test update to the Pulse and check that it arrived": "Enviar una prueba al Pulse y comprobar que llega",
-    "Send a test update to the robot and check that it arrived": "Enviar una prueba al robot y comprobar que llega",
     "Dry run: nothing was changed.": "Simulación: no se ha cambiado nada.",
     "No terminal to ask for confirmation. Run again with --yes.": "No hay terminal para pedir confirmación. Vuelve a ejecutarlo con --yes.",
     "The status line was not added (see above). The rest of the setup continues.": "No se ha añadido la status line (mira arriba). El resto de la instalación sigue.",
-    "The task is installed (every {n} min), but the test reached neither the Pulse nor the robot.": "La tarea está instalada (cada {n} min), pero la prueba no ha llegado ni al Pulse ni al robot.",
     "Cancelled.": "Cancelado.",
     "Delete it yourself if you no longer need it.": "Bórralo tú si ya no lo necesitas.",
     "Deleted {path}.": "Borrado {path}.",
     "Kept {path}.": "Se mantiene {path}.",
     "no zone": "sin zona",
     "Note: {address} did not identify itself as a Latiddo Pulse in /api/status.": "Ojo: {address} no se ha identificado como Latiddo Pulse en /api/status.",
-    "Robot: session {s}%, weekly {w}%, {live} (GET {path})": "Robot: sesión {s} %, semanal {w} %, {live} (GET {path})",
-    "Note: {address} did not answer GET {path} like a Latiddo robot.": "Ojo: {address} no ha respondido a GET {path} como un robot Latiddo.",
     "found {name} at {ip}": "encontrado {name} en {ip}",
     ", hostname {name}": ", nombre {name}",
     "The hooks were not added. The rest of the setup continues.": "No se han añadido los hooks. El resto de la instalación sigue.",
-    "Done. The Pulse and the robot will be updated every {n} min.": "Hecho. El Pulse y el robot se actualizarán cada {n} min.",
     "The task is installed (every {n} min), but the test did not reach the Pulse.": "La tarea está instalada (cada {n} min), pero la prueba no ha llegado al Pulse.",
-    "The task is installed (every {n} min), but the test did not reach the robot.": "La tarea está instalada (cada {n} min), pero la prueba no ha llegado al robot.",
     "Continue? [y/N] ": "¿Continuar? [s/N] ",
     "[y/N] ": "[s/N] ",
     "Which devices should show your Claude usage?": "¿Qué aparatos deben mostrar tu uso de Claude?",
@@ -373,7 +347,6 @@ I18N_ES = {
     "Could not load {path}:": "No se ha podido cargar {path}:",
     "Could not remove the scheduled task:": "No se ha podido quitar la tarea programada:",
     "Done. The Pulse will be updated every {n} min.": "Hecho. El Pulse se actualizará cada {n} min.",
-    "Done. The robot will be updated every {n} min.": "Hecho. El robot se actualizará cada {n} min.",
     "{cmd} failed:": "{cmd} ha fallado:",
     "Also show Claude Code status (working / needs you / done) on your devices? [Y/n] ": "¿Mostrar también el estado de Claude Code (trabajando / te necesita / listo) en tus aparatos? [S/n] ",
     "PowerShell that would run:": "PowerShell que se ejecutaría:",
@@ -406,6 +379,76 @@ I18N_ES = {
     "The shortcut {path}": "El acceso directo {path}",
     "Removed the shortcut {path}.": "Quitado el acceso directo {path}.",
     "The settings page is already open: {url}": "La página de ajustes ya está abierta: {url}",
+    # 1.4: several Latiddo, the project, the portal shortcuts; «Latiddo», not «robot»
+    'No device. Use --ip <Pulse IP>, --robot <Latiddo address>, LATIDDO_IP or {path}': 'No hay ningún aparato. Usa --ip <IP del Pulse>, --robot <dirección de Latiddo>, LATIDDO_IP o {path}',
+    'Latiddo: session {s}%, weekly {w}%, {live} (GET {path})': 'Latiddo: sesión {s} %, semanal {w} %, {live} (GET {path})',
+    'Note: {address} did not answer GET {path} like a Latiddo.': 'Ojo: {address} no ha respondido a GET {path} como un Latiddo.',
+    '{address} is a Latiddo ({label}), but its firmware cannot take Claude data yet (no /api/claude). Update it and try again.': '{address} es un Latiddo ({label}), pero su firmware aún no admite los datos de Claude (no tiene /api/claude). Actualízalo y vuelve a intentarlo.',
+    'answered, but it is not a Latiddo': 'ha respondido, pero no es un Latiddo',
+    "{address} {what}. Use the address shown in your Latiddo's portal (Ajustes: latiddo-xxxx.local, or its IP) and check that this computer is on the same network.": '{address} {what}. Usa la dirección que muestra el portal de tu Latiddo (Ajustes: latiddo-xxxx.local, o su IP) y comprueba que este ordenador está en la misma red.',
+    'Looking for your Latiddo...': 'Buscando tu Latiddo...',
+    'More than one Latiddo found. Run again with --robot <address>.': 'Hay más de un Latiddo. Vuelve a ejecutarlo con --robot <dirección>.',
+    'No Latiddo found on this network. Run again with --robot <its address: latiddo-xxxx.local or its IP, shown in its portal under Ajustes>.': 'No se ha encontrado ningún Latiddo en esta red. Vuelve a ejecutarlo con --robot <su dirección: latiddo-xxxx.local o su IP, en su portal, en Ajustes>.',
+    "Type your Latiddo's address, latiddo-xxxx.local or its IP (in its portal, under Ajustes), or press Enter to cancel: ": 'Escribe la dirección de tu Latiddo, latiddo-xxxx.local o su IP (en su portal, en Ajustes), o pulsa Enter para cancelar: ',
+    '{address} received the test: session {s}%, weekly {w}% (its Claude screen and portal show it as live).': '{address} ha recibido la prueba: sesión {s} %, semanal {w} % (su pantalla de Claude y su portal lo muestran en vivo).',
+    'The test was sent to {address}, but it does not show it as live. Check its portal (Hoy → Claude).': 'La prueba se ha enviado a {address}, pero no la muestra en vivo. Mira su portal (Hoy → Claude).',
+    'Latiddo bridge - poll `claude -p /usage` for the Pulse and Latiddo': 'Puente Latiddo: consulta `claude -p /usage` para el Pulse y Latiddo',
+    'find the Pulse and/or Latiddo, check Claude Code and schedule this script': 'busca el Pulse y/o Latiddo, comprueba Claude Code y programa este script',
+    ' (it does not count as «working» on Latiddo)': ' (no cuenta como «trabajando» en Latiddo)',
+    " (quiet: only informs; Latiddo's «Listo» beeps all the same)": ' (quiet: solo informa; el «Listo» de Latiddo pita igual)',
+    ' (with the project name)': ' (con el nombre del proyecto)',
+    "--setup: Latiddo also shows the project's folder name while Claude Code works": '--setup: Latiddo muestra también el nombre de la carpeta del proyecto mientras Claude Code trabaja',
+    'A Latiddo has no address: type it, or remove that Latiddo.': 'Un Latiddo no tiene dirección: escríbela o quita ese Latiddo.',
+    'Add': 'Añadir',
+    'Add a Latiddo': 'Añadir un Latiddo',
+    'Add another Latiddo': 'Añadir otro Latiddo',
+    'Add another Latiddo? [y/N] ': '¿Añadir otro Latiddo? [s/N] ',
+    'Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), by its name, never its IP': 'Añadir «{name}» al menú Inicio: abre {url} en su propia ventana (Microsoft Edge), por su nombre, nunca por la IP',
+    'Add «{name}»: it opens {url} in its own window, by its name, never its IP': 'Añadir «{name}»: abre {url} en su propia ventana, por su nombre, nunca por la IP',
+    'An environment variable (LATIDDO_ROBOT) says where to send: it overrides these addresses.': 'Una variable de entorno (LATIDDO_ROBOT) dice adónde enviar: manda sobre estas direcciones.',
+    'At most {n} Latiddo.': 'Como mucho, {n} Latiddo.',
+    'At most {n} Latiddo. Remove one in the settings page first.': 'Como mucho, {n} Latiddo. Quita antes uno en la página de ajustes.',
+    'Done. Latiddo will be updated every {n} min.': 'Hecho. Latiddo se actualizará cada {n} min.',
+    'Done. The Pulse and Latiddo will be updated every {n} min.': 'Hecho. El Pulse y Latiddo se actualizarán cada {n} min.',
+    'It answered, but it is not a Latiddo.': 'Ha respondido, pero no es un Latiddo.',
+    'It is a Latiddo, but its firmware cannot take Claude data yet: update it.': 'Es un Latiddo, pero su firmware aún no admite los datos de Claude: actualízalo.',
+    "Its name latiddo-xxxx.local or its IP, in your Latiddo's portal under Ajustes.": 'Su nombre latiddo-xxxx.local o su IP, en el portal de tu Latiddo, en Ajustes.',
+    'Its portal shortcut comes once the bridge knows its name: press «Check».': 'Su acceso directo al portal llega cuando el puente sepa su nombre: pulsa «Comprobar».',
+    'Its portal: {url}': 'Su portal: {url}',
+    'Latiddo found ({label}).': 'Latiddo encontrado ({label}).',
+    'Latiddo found at {ip} ({label}).': 'Latiddo encontrado en {ip} ({label}).',
+    'Latiddo switched off (their addresses are kept)': 'Latiddo desactivado (se conservan sus direcciones)',
+    'Latiddo {address}': 'Latiddo {address}',
+    'Microsoft Edge was not found': 'no se ha encontrado Microsoft Edge',
+    'No Latiddo found on {net}.1-254.': 'No se ha encontrado ningún Latiddo en {net}.1-254.',
+    'Only the name of the folder Claude Code works in (for example «latiddo-web»), never the path or your files. Only to this Latiddo.': 'Solo el nombre de la carpeta en la que trabaja Claude Code (por ejemplo «latiddo-web»), nunca la ruta ni tus archivos. Solo a este Latiddo.',
+    'Opens the portal of {name} in its own window': 'Abre el portal de {name} en su propia ventana',
+    'Opens {url} in its own window: by its name, never its IP.': 'Abre {url} en su propia ventana: por su nombre, nunca por la IP.',
+    'Project name in «working»': 'Nombre del proyecto en «trabajando»',
+    'Remove this Latiddo': 'Quitar este Latiddo',
+    'Search the network': 'Buscar en la red',
+    'Searching the network (about 10 s)…': 'Buscando en la red (unos 10 s)…',
+    'Send a test update to Latiddo and check that it arrived': 'Enviar una prueba a Latiddo y comprobar que llega',
+    'Send a test update to the Pulse and Latiddo and check that it arrived': 'Enviar una prueba al Pulse y a Latiddo y comprobar que llega',
+    'Shortcut:': 'Acceso directo:',
+    'Show the project name on Latiddo? [y/N] ': '¿Mostrar el nombre del proyecto en Latiddo? [s/N] ',
+    'The portal shortcuts were not added ({error}). Open the portal in your browser by its name, latiddo-xxxx.local.': 'No se han añadido los accesos directos al portal ({error}). Abre el portal en tu navegador por su nombre, latiddo-xxxx.local.',
+    'The task is installed (every {n} min), but the test did not reach Latiddo.': 'La tarea está instalada (cada {n} min), pero la prueba no ha llegado a Latiddo.',
+    'The task is installed (every {n} min), but the test reached neither the Pulse nor Latiddo.': 'La tarea está instalada (cada {n} min), pero la prueba no ha llegado ni al Pulse ni a Latiddo.',
+    'There are already {n}, the most: remove one to add another.': 'Ya hay {n}, el máximo: quita uno para añadir otro.',
+    'This computer is not on a network.': 'Este ordenador no está conectado a ninguna red.',
+    'Type its address, latiddo-xxxx.local or its IP (in its portal, under Ajustes), or press Enter to skip: ': 'Escribe su dirección, latiddo-xxxx.local o su IP (en su portal, en Ajustes), o pulsa Enter para saltarlo: ',
+    'Up to {n}. They all get your Claude usage and the Claude Code events at the same time.': 'Hasta {n}. Todos reciben a la vez tu uso de Claude y los avisos de Claude Code.',
+    'With {version} the project is not shown: update this Latiddo to 0.6.15.': 'Con la {version} no se ve el proyecto: actualiza este Latiddo a la 0.6.15.',
+    "a Latiddo's address: latiddo-xxxx.local or its IP (up to 4 times)": 'dirección de un Latiddo: latiddo-xxxx.local o su IP (hasta 4 veces)',
+    'already added': 'ya añadido',
+    'in Applications': 'en Aplicaciones',
+    'in the Start menu': 'en el menú Inicio',
+    'in the applications menu': 'en el menú de aplicaciones',
+    'latiddo-xxxx.local or its IP': 'latiddo-xxxx.local o su IP',
+    '{n} found.': 'Encontrados: {n}.',
+    '«{address}» is already there.': '«{address}» ya está.',
+    '«{address}» is twice.': '«{address}» está dos veces.',
 }
 # END I18N_ES
 _lang = None
@@ -560,8 +603,77 @@ def pulse_enabled(cfg):
     return cfg.get("pulse_enabled", True) is not False
 
 
+MAX_LATIDDOS = 4   # 1.4: up to four Latiddo at once (and the Pulse)
+
+
+def config_latiddos(cfg):
+    """The Latiddo of the config, in order: [{"address", "enabled", "project"}] (1.4, "latiddos"),
+    at most MAX_LATIDDOS. A config of an earlier version ("robot", "robot_enabled"): that one,
+    without the project. Entries without an address are left out."""
+    out = []
+    items = cfg.get("latiddos") if isinstance(cfg, dict) else None
+    if isinstance(items, list):
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            address = normalize_ip(it.get("address") or "")
+            if address and all(address.lower() != o["address"].lower() for o in out):
+                out.append({"address": address, "enabled": it.get("enabled", True) is not False,
+                            "project": it.get("project") is True})
+    elif isinstance(cfg, dict) and str(cfg.get("robot") or "").strip():
+        out.append({"address": normalize_ip(cfg.get("robot")), "enabled": cfg.get("robot_enabled", True) is not False,
+                    "project": False})
+    return out[:MAX_LATIDDOS]
+
+
+def set_config_latiddos(cfg, latiddos):
+    """Write the Latiddo list into cfg ("latiddos") and, for a bridge of an earlier version that may
+    run this config again, the first one as "robot" / "robot_enabled"."""
+    items = [{"address": normalize_ip(d["address"]), "enabled": bool(d.get("enabled", True)),
+              "project": bool(d.get("project", False))} for d in latiddos if normalize_ip(d.get("address") or "")]
+    items = items[:MAX_LATIDDOS]
+    if items:
+        cfg["latiddos"] = items
+        cfg["robot"] = items[0]["address"]
+        cfg["robot_enabled"] = items[0]["enabled"]
+    else:
+        for k in ("latiddos", "robot", "robot_enabled"):
+            cfg.pop(k, None)
+    return cfg
+
+
 def robot_enabled(cfg):
-    return bool(str(cfg.get("robot") or "").strip()) and cfg.get("robot_enabled", True) is not False
+    """Some Latiddo is switched on in the config."""
+    return any(d["enabled"] for d in config_latiddos(cfg))
+
+
+def latiddo_id(address):
+    """The id of a Latiddo destination (sends file, poller state): "latiddo:<address>"."""
+    return "latiddo:" + normalize_ip(address).lower()
+
+
+def env_latiddos():
+    """LATIDDO_ROBOT: one address, or several separated by commas (1.4). [] when not set."""
+    raw = os.environ.get("LATIDDO_ROBOT") or ""
+    out = []
+    for a in raw.split(","):
+        a = normalize_ip(a)
+        if a and a.lower() not in (o.lower() for o in out):
+            out.append(a)
+    return out[:MAX_LATIDDOS]
+
+
+def load_latiddos():
+    """The Latiddo switched on: [{"id", "address", "project"}]. LATIDDO_ROBOT wins over the config
+    (its addresses keep the project switch they have in the config)."""
+    cfg = load_json(config_path(), {})
+    saved = config_latiddos(cfg)
+    env = env_latiddos()
+    if env:
+        project = {d["address"].lower(): d["project"] for d in saved}
+        return [{"id": latiddo_id(a), "address": a, "project": project.get(a.lower(), False)} for a in env]
+    return [{"id": latiddo_id(d["address"]), "address": d["address"], "project": d["project"]}
+            for d in saved if d["enabled"]]
 
 
 def load_config():
@@ -574,25 +686,28 @@ def load_config():
 
 
 def load_robot():
-    """The Latiddo robot's address ("" when there is none or it is switched off); LATIDDO_ROBOT wins."""
-    cfg = load_json(config_path(), {})
-    robot = os.environ.get("LATIDDO_ROBOT") or (cfg.get("robot") if robot_enabled(cfg) else "") or ""
-    return normalize_ip(robot)
+    """The first Latiddo switched on ("" when there is none)."""
+    latiddos = load_latiddos()
+    return latiddos[0]["address"] if latiddos else ""
+
+
+def latiddo_target(d, path=ROBOT_PATH):
+    """A Latiddo destination. Never the Pulse's password: it is the Pulse's, not Latiddo's."""
+    return {"id": d.get("id") or latiddo_id(d["address"]), "kind": "latiddo", "label": "Latiddo",
+            "address": d["address"], "path": path, "password": "", "log": "latiddo=",
+            "project": bool(d.get("project"))}
 
 
 def load_targets():
-    """The destinations switched on: dicts with id, label, address, path, password and the log
-    prefix. The Pulse keeps the log prefix "ip=" of earlier versions."""
+    """The destinations switched on: dicts with id, kind ("pulse" or "latiddo"), label, address,
+    path, password and the log prefix. The Pulse keeps the id "pulse" and the log prefix "ip=" of
+    earlier versions; each Latiddo has the id "latiddo:<address>" (1.4)."""
     targets = []
     ip, password = load_config()
     if ip:
-        targets.append({"id": "pulse", "label": "Pulse", "address": ip, "path": PULSE_PATH,
+        targets.append({"id": "pulse", "kind": "pulse", "label": "Pulse", "address": ip, "path": PULSE_PATH,
                         "password": password, "log": "ip="})
-    robot = load_robot()
-    if robot:
-        # never the Pulse's password: it is the Pulse's, not the robot's
-        targets.append({"id": "latiddo", "label": "Latiddo", "address": robot, "path": ROBOT_PATH,
-                        "password": "", "log": "latiddo="})
+    targets += [latiddo_target(d) for d in load_latiddos()]
     return targets
 
 
@@ -1070,13 +1185,35 @@ def user_prompt(data):
     return not (isinstance(prompt, str) and prompt.lstrip().startswith(AUTO_PROMPT_PREFIXES))
 
 
-def keep_cc_state(payload, user=None):
+PROJECT_MAX_CHARS = 24    # 1.4: the folder name on Latiddo, at most 24 characters...
+PROJECT_MAX_BYTES = 48    # ...and 48 bytes of UTF-8
+
+
+def project_name(cwd):
+    """1.4: the name of the session's folder (the last part of cwd), never the path: without
+    control characters, at most PROJECT_MAX_CHARS characters and PROJECT_MAX_BYTES bytes. "" for
+    no cwd or a root (C:\\, /, \\\\server\\share without a folder)."""
+    if not isinstance(cwd, str):
+        return ""
+    s = cwd.strip().replace("\\", "/").rstrip("/")
+    name = s.rsplit("/", 1)[-1] if s else ""
+    if not name or name.endswith(":") or s.startswith("//") and s.count("/") <= 3:
+        return ""
+    name = "".join(c for c in name if c.isprintable()).strip()[:PROJECT_MAX_CHARS]
+    while len(name.encode("utf-8")) > PROJECT_MAX_BYTES:
+        name = name[:-1]
+    return name.strip()
+
+
+def keep_cc_state(payload, user=None, project=None):
     """The last state of the hook's session, for the poller's resend (a newer one is never
-    replaced by an older one: async hooks can finish out of order), and whether its turn was started
-    by a message of the user (user_turn, 1.3.3: set by UserPromptSubmit with `user`, cleared by Stop,
-    StopFailure and SessionEnd). Returns (the state kept before, the turn's user_turn before this
-    hook): (None, False) for a session not seen yet."""
-    before = (None, False)
+    replaced by an older one: async hooks can finish out of order), and its turn: user_turn (1.3.3:
+    set by UserPromptSubmit with `user`, cleared by Stop, StopFailure and SessionEnd), auto_turn (1.4:
+    the turn began with a prompt Claude Code wrote itself; cleared the same way) and the session's
+    project (1.4: the folder name, kept only while some Latiddo shows it; project "" clears it, None
+    keeps what there is). Returns the record before this hook: {"state", "user_turn", "auto_turn",
+    "project"} (a session not seen yet: None, False, False, "")."""
+    before = {"state": None, "user_turn": False, "auto_turn": False, "project": ""}
     try:
         sid = str(payload["sid"])
         if not (len(sid) == 8 and all(c in "0123456789abcdef" for c in sid)):
@@ -1085,17 +1222,24 @@ def keep_cc_state(payload, user=None):
         old = load_json(path, {})
         if not isinstance(old, dict):
             old = {}
-        before = (old.get("state"), old.get("user_turn") is True)
+        before = {"state": old.get("state"), "user_turn": old.get("user_turn") is True,
+                  "auto_turn": old.get("auto_turn") is True, "project": str(old.get("project") or "")}
         if int(old.get("ts", 0) or 0) > int(payload["ts"]):
             return before
-        user_turn = before[1]
+        user_turn, auto_turn = before["user_turn"], before["auto_turn"]
         if payload["event"] == "UserPromptSubmit":
-            user_turn = bool(user)
+            user_turn, auto_turn = bool(user), not user
         elif payload["event"] in TURN_END_EVENTS:
-            user_turn = False
+            user_turn = auto_turn = False
+        record = {"state": payload["state"], "event": payload["event"], "ts": int(payload["ts"]),
+                  "user_turn": user_turn}
+        if auto_turn:
+            record["auto_turn"] = True
+        keep = before["project"] if project is None else project
+        if keep:
+            record["project"] = keep
         path.parent.mkdir(parents=True, exist_ok=True)
-        save_json_atomic(path, {"state": payload["state"], "event": payload["event"], "ts": int(payload["ts"]),
-                                "user_turn": user_turn})
+        save_json_atomic(path, record)
     except Exception:
         pass
     return before
@@ -1104,11 +1248,18 @@ def keep_cc_state(payload, user=None):
 def log_hook(payload, before_state, user_turn, quiet):
     """The hook in latiddo.log (1.3.3): the session (its short id), the event, the state and whether
     its turn began with a message of the user. The repeats of a working session (each tool of a
-    turn) are left out."""
+    turn) are left out. 1.4: an automatic turn says it does not count as «working» on Latiddo, and
+    the Stop of one that it is sent with "quiet", which only informs: Latiddo's «Listo» beeps all
+    the same."""
     if payload["event"] in ("PostToolUse", "PostToolUseFailure") and before_state == "working":
         return
     turn = t("yours") if user_turn else t("automatic")
-    extra = t(", «Listo» without a beep") if quiet else ""
+    if quiet:
+        extra = t(" (quiet: only informs; Latiddo's «Listo» beeps all the same)")
+    elif payload.get("auto"):
+        extra = t(" (it does not count as «working» on Latiddo)")
+    else:
+        extra = ""
     log(t("hook session={sid} {event} -> {state}, turn: {turn}{extra}", sid=payload["sid"], event=payload["event"],
           state=payload["state"], turn=turn, extra=extra))
 
@@ -1149,17 +1300,35 @@ def snapshot_sessions(now_ms=None):
             continue
         if state == "end" or (state == "working" and age >= CC_WORK_STALE_MS):
             continue
-        out.append({"sid": path.stem, "state": state, "ts": ts, "age_ms": age})
+        item = {"sid": path.stem, "state": state, "ts": ts, "age_ms": age}
+        if data.get("auto_turn") is True:
+            item["auto"] = True                   # 1.4: a turn Claude Code started by itself
+        if state == "working" and isinstance(data.get("project"), str) and data["project"]:
+            item["project"] = data["project"]     # 1.4: only for a Latiddo with the switch on
+        out.append(item)
     out.sort(key=lambda p: p["ts"])
     return out[-SNAPSHOT_MAX:]
 
 
-def snapshot_payload(now_ms=None):
-    """{"event": "Snapshot", "src", "sessions": [...], "bridge_version"}, within the robot's 1 KB."""
-    sessions = snapshot_sessions(now_ms)
+SNAPSHOT_MAX_BYTES_EXTRAS = 2000   # a Latiddo with 0.6.15 or newer takes 2 KB (auto and project)
+
+
+def snapshot_payload(now_ms=None, extras=False, project=False):
+    """{"event": "Snapshot", "src", "sessions": [...], "bridge_version"}. extras (a Latiddo with
+    0.6.15 or newer, 1.4): each session's "auto" and, with project, its "project", within 2 KB;
+    otherwise (an older Latiddo, the Pulse) without them, within 1 KB."""
+    sessions = []
+    for s in snapshot_sessions(now_ms):
+        item = {k: s[k] for k in ("sid", "state", "ts", "age_ms")}
+        if extras and s.get("auto"):
+            item["auto"] = True
+        if extras and project and s.get("project"):
+            item["project"] = s["project"]
+        sessions.append(item)
+    limit = SNAPSHOT_MAX_BYTES_EXTRAS if extras else SNAPSHOT_MAX_BYTES
     while True:
         payload = {"event": SNAPSHOT_EVENT, "src": bridge_src(), "sessions": sessions, "bridge_version": BRIDGE_VERSION}
-        if len(json.dumps(payload, separators=(",", ":"))) <= SNAPSHOT_MAX_BYTES or not sessions:
+        if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) <= limit or not sessions:
             return payload
         sessions = sessions[1:]   # the oldest out
 
@@ -1230,33 +1399,88 @@ def remember_pulse_fw(address, fw, now=None):
     return ok
 
 
+# What each Latiddo said in its /api/status (1.4): its name (host, for the portal shortcut), alias,
+# board and version (0.6.15 or newer takes "auto" and "project", and a 2 KB snapshot). Kept in the
+# temp folder by --setup, the settings page and the poller (again every 6 h, every 30 min while
+# older than 0.6.15). A Latiddo that does not answer keeps what was known.
+LATIDDO_EXTRAS_FW = (0, 6, 15)
+
+
+def latiddo_info_path():
+    return Path(tempfile.gettempdir()) / "latiddo_devices.json"
+
+
+def latiddo_info(address):
+    """{"host", "alias", "board", "version", "at"} kept for the Latiddo at `address`, or {}."""
+    info = load_json(latiddo_info_path(), {}).get(normalize_ip(address).lower())
+    return info if isinstance(info, dict) else {}
+
+
+def remember_latiddo(address, status, now=None):
+    """Keep what the /api/status of the Latiddo at `address` says. Returns the record."""
+    now = time.time() if now is None else now
+    status = status if isinstance(status, dict) else {}
+    rec = {"host": str(status.get("host") or "").strip(), "alias": str(status.get("alias") or "").strip()[:40],
+           "board": str(status.get("board") or "").strip(), "version": str(status.get("latiddo_version") or "").strip(),
+           "at": now}
+    try:
+        data = load_json(latiddo_info_path(), {})
+        data[normalize_ip(address).lower()] = rec
+        save_json_atomic(latiddo_info_path(), data)
+    except Exception:
+        pass
+    return rec
+
+
+def latiddo_takes_extras(address, check=True, now=None):
+    """True when the Latiddo at `address` has 0.6.15 or newer. check=False: only what is kept."""
+    now = time.time() if now is None else now
+    info = latiddo_info(address)
+    ok = fw_at_least(info.get("version"), LATIDDO_EXTRAS_FW)
+    if not check:
+        return ok
+    try:
+        age = now - float(info.get("at", 0)) if info else None
+    except (TypeError, ValueError):
+        age = None
+    if age is not None and 0 <= age < (PULSE_FW_RECHECK_OK_S if ok else PULSE_FW_RECHECK_OLD_S):
+        return ok
+    status = fetch_json(address, "/api/status", POLL_NET_TIMEOUT)
+    if not is_robot(status):
+        return ok
+    return fw_at_least(remember_latiddo(address, status, now)["version"], LATIDDO_EXTRAS_FW)
+
+
 def resend_cc_state(now_ms=None):
-    """The poller, every run: the snapshot of every live Claude Code session to the robot, even an
-    empty one, so the robot ends the sessions this PC no longer has; then the same snapshot to the
-    Pulse if its firmware takes it (3.18.0 or newer), never to an older one. Only with our hooks
-    installed. Returns True if the robot took it, None if nothing was sent to the robot."""
+    """The poller, every run: the snapshot of every live Claude Code session to each Latiddo, even an
+    empty one, so each ends the sessions this PC no longer has (one with 0.6.15 or newer with each
+    session's "auto" and, with its switch on, "project"); then the snapshot to the Pulse if its
+    firmware takes it (3.18.0 or newer), never to an older one. Only with our hooks installed.
+    Returns True if every Latiddo took it, None if nothing was sent to a Latiddo."""
     if not hooks_present():
         return None
-    payload = None
     ok = None
-    robot = load_robot()
-    if robot:
-        payload = snapshot_payload(now_ms)
-        target = {"id": "latiddo", "address": robot, "password": "", "path": ROBOT_HOOK_PATH, "log": "latiddo="}
-        ok = send_hooks([target], payload, record=False, full=True)["latiddo"]
-        record_hooks([target], {"latiddo": ok}, {"state": snapshot_state(payload["sessions"])})
-    resend_cc_state_pulse(payload, now_ms)
+    targets = [latiddo_target(d, ROBOT_HOOK_PATH) for d in load_latiddos()]
+    if targets:
+        payloads = {d["id"]: snapshot_payload(now_ms, extras=latiddo_takes_extras(d["address"]), project=d["project"])
+                    for d in targets}
+        results = send_hooks(targets, None, record=False, full=True, payloads=payloads)
+        for d in targets:
+            record_hooks([d], results, {"state": snapshot_state(payloads[d["id"]]["sessions"])})
+        ok = all(results.values())
+    resend_cc_state_pulse(None, now_ms)
     return ok
 
 
 def resend_cc_state_pulse(payload=None, now_ms=None):
-    """The snapshot to the Pulse (the same one as the robot's), if its firmware takes it.
+    """The snapshot to the Pulse (without "auto" and "project"), if its firmware takes it.
     Returns True if the Pulse took it, None if nothing was sent."""
     ip, password = load_config()
     if not ip or not pulse_takes_snapshot(ip):
         return None
     payload = payload or snapshot_payload(now_ms)
-    target = {"id": "pulse", "address": ip, "password": password, "path": "/claude-state", "log": "ip="}
+    target = {"id": "pulse", "kind": "pulse", "address": ip, "password": password, "path": "/claude-state",
+              "log": "ip="}
     ok = send_hooks([target], payload, record=False, full=True)["pulse"]
     record_hooks([target], {"pulse": ok}, {"state": snapshot_state(payload["sessions"])})
     return ok
@@ -1281,7 +1505,7 @@ def send_hook(ip, password, payload, timeout=HOOK_TIMEOUT, path="/claude-state")
     import http.client
     deadline = time.monotonic() + timeout
     host, _, port = ip.partition(":")
-    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, "Connection": "close"}
     if password:
         headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode("utf-8")).decode("ascii")
@@ -1309,77 +1533,104 @@ def run_hook():
     if payload is None:
         return
     user = user_prompt(data) if payload["event"] == "UserPromptSubmit" else None
-    before_state, user_turn = keep_cc_state(payload, user)
+    latiddos = load_latiddos()
+    # 1.4: the folder name, only while some Latiddo shows it (its switch, off by default); "" clears it
+    project = project_name(data.get("cwd")) if any(d["project"] for d in latiddos) else ""
+    before = keep_cc_state(payload, user, project)
+    user_turn = user if payload["event"] == "UserPromptSubmit" else before["user_turn"]
+    # 1.4: a turn Claude Code started by itself (a background task's notice): "auto" on each of its
+    # hooks, so Latiddo (0.6.15) does not count it as «working»
     if payload["event"] == "UserPromptSubmit":
-        user_turn = user
-    # «Listo» with its beep only after a message of the user since the last Stop (1.3.3): the turns
-    # Claude Code starts by itself (a background task's notice) end in a quiet «Listo», for the
-    # robot only (from 0.6.13; an older robot ignores the field and beeps as before)
+        auto = not user
+    else:
+        auto = before["auto_turn"] and payload["event"] != "SessionEnd"
+    if auto:
+        payload["auto"] = True
+    if project and payload["state"] == "working":
+        payload["project"] = project
+    # «quiet» on the Stop of a turn without a message of the user since the last Stop (1.3.3), for
+    # Latiddo only: it only informs, Latiddo's «Listo» beeps all the same (decision of 27 Nov 2026)
     quiet = payload["event"] == "Stop" and not user_turn
-    log_hook(payload, before_state, user_turn, quiet)
+    log_hook(payload, before["state"], user_turn, quiet)
     if quiet:
         payload["quiet"] = True
-    send_hooks(hook_targets(), payload)
+    send_hooks(hook_targets(latiddos), payload)
 
 
-def hook_targets():
-    """The devices that get the hooks: the Pulse and the robot switched on in the config."""
+def hook_targets(latiddos=None):
+    """The devices that get the hooks: the Pulse and each Latiddo switched on in the config."""
     out = []
     ip, password = load_config()
     if ip:
-        out.append({"id": "pulse", "address": ip, "password": password, "path": "/claude-state", "log": "ip="})
-    robot = load_robot()
-    if robot:
-        out.append({"id": "latiddo", "address": robot, "password": "", "path": ROBOT_HOOK_PATH, "log": "latiddo="})
+        out.append({"id": "pulse", "kind": "pulse", "address": ip, "password": password, "path": "/claude-state",
+                    "log": "ip="})
+    out += [latiddo_target(d, ROBOT_HOOK_PATH) for d in (load_latiddos() if latiddos is None else latiddos)]
     return out
 
 
-def robot_down_recently(now=None):
-    """The robot did not take the last hook, at most ROBOT_DOWN_S ago (the settings page's record)."""
+def robot_down_recently(target_id, now=None):
+    """That Latiddo did not take the last hook, at most ROBOT_DOWN_S ago (the settings page's record)."""
     now = time.time() if now is None else now
-    entry = load_json(sends_path(), {}).get("hook_latiddo")
+    entry = load_json(sends_path(), {}).get("hook_" + target_id)
     try:
         return isinstance(entry, dict) and entry.get("ok") is False and now - float(entry.get("at", 0)) < ROBOT_DOWN_S
     except Exception:
         return False
 
 
-def send_hooks(targets, payload, record=True, full=False):
+LATIDDO_ONLY_KEYS = ("quiet", "auto", "project")   # never to the Pulse (1.4)
+
+
+def payload_for(d, payload):
+    """What device d gets: a Latiddo also src (its snapshot ends only this PC's sessions) and
+    "project" only with its switch on; the Pulse src too (one before 3.18.0 ignores it) and never
+    "quiet", "auto" or "project"."""
+    if d.get("kind") == "latiddo":
+        out = payload if "src" in payload else dict(payload, src=bridge_src())
+        if "project" in out and not d.get("project"):
+            out = {k: v for k, v in out.items() if k != "project"}
+        return out
+    out = {k: v for k, v in payload.items() if k not in LATIDDO_ONLY_KEYS}
+    out.setdefault("src", bridge_src())
+    return out
+
+
+def send_hooks(targets, payload, record=True, full=False, payloads=None):
     """The hook to every device at the same time (one thread each): one that is off never delays
-    the other; the Pulse has HOOK_TIMEOUT, the robot ROBOT_HOOK_BUDGET (two tries); one short try
-    for SessionEnd and, unless full (the poller's resend, --test-hook), when the robot did not take
-    the last hook in the last minute. Returns {id: ok}."""
+    the others; the Pulse has HOOK_TIMEOUT, each Latiddo ROBOT_HOOK_BUDGET (two tries); one short
+    try for SessionEnd and, unless full (the poller's resend, --test-hook), for a Latiddo that did
+    not take the last hook in the last minute. payloads: {id: payload} instead of one payload for
+    all (the poller's snapshots). Returns {id: ok}."""
     import threading
     results = {}
-    if payload.get("event") == "SessionEnd":
-        robot_budget = ROBOT_HOOK_END_BUDGET
-    elif not full and any(d["id"] == "latiddo" for d in targets) and robot_down_recently():
-        robot_budget = ROBOT_HOOK_DOWN_BUDGET
-    else:
-        robot_budget = ROBOT_HOOK_BUDGET
+    now = time.time()
+
+    def budget(d):
+        if d.get("kind") != "latiddo":
+            return HOOK_TIMEOUT
+        p = payloads[d["id"]] if payloads else payload
+        if p.get("event") == "SessionEnd":
+            return ROBOT_HOOK_END_BUDGET
+        if not full and robot_down_recently(d["id"], now):
+            return ROBOT_HOOK_DOWN_BUDGET
+        return ROBOT_HOOK_BUDGET
 
     def work(d):
         address = d["address"]
         host, _ = split_host(address)
         if host and not is_ip(host):
             address, _, _ = resolve(address, HOOK_RESOLVE_TIMEOUT)   # the kept IP, at once
+        p = payload_for(d, payloads[d["id"]] if payloads else payload)
         if not address:
             results[d["id"]] = False
-        elif d["id"] == "latiddo":
-            # the robot also gets which bridge sent it (src): its snapshot ends only this PC's sessions
-            robot_payload = payload if "src" in payload else dict(payload, src=bridge_src())
-            results[d["id"]] = send_hook_robot(address, robot_payload, robot_budget, d["path"])
+        elif d.get("kind") == "latiddo":
+            results[d["id"]] = send_hook_robot(address, p, budget(d), d["path"])
         else:
-            # the Pulse too, whatever its firmware (one before 3.18.0 ignores src): a session it
-            # gets with src is always one that this PC's snapshot can end. «quiet» is the robot's
-            # only (the Pulse has no beep)
-            pulse_payload = {k: v for k, v in payload.items() if k != "quiet"}
-            pulse_payload.setdefault("src", bridge_src())
-            results[d["id"]] = send_hook(address, d["password"], pulse_payload, path=d["path"])
+            results[d["id"]] = send_hook(address, d["password"], p, path=d["path"])
     threads = [threading.Thread(target=work, args=(d,), daemon=True) for d in targets]
     for th in threads:
         th.start()
-    longest = max([robot_budget if d["id"] == "latiddo" else HOOK_TIMEOUT for d in targets] or [HOOK_TIMEOUT])
+    longest = max([budget(d) for d in targets] or [HOOK_TIMEOUT])
     limit = time.monotonic() + HOOK_RESOLVE_TIMEOUT + longest + 0.2
     for th in threads:
         th.join(max(0.0, limit - time.monotonic()))
@@ -1404,6 +1655,8 @@ def record_hooks(targets, results, payload):
             if prev.get("ok") != ok or now - float(prev.get("at", 0)) >= HOOK_RECORD_S:
                 entry = {"ok": ok, "at": now, "state": payload.get("state", ""), "address": d["address"],
                          "logged_at": prev.get("logged_at", 0)}
+                if d.get("kind") == "latiddo" and d.get("project") and payload.get("project"):
+                    entry["project"] = payload["project"]   # 1.4: the settings page shows it
                 if not ok and now - float(prev.get("logged_at", 0)) >= HOOK_LOG_REPEAT_S:
                     log(t("{who} does not take the Claude Code hooks ({state})", who=d["log"] + d["address"],
                           state=payload.get("state", "")))
@@ -1665,7 +1918,7 @@ def cmd_install(ip_arg):
     save_json_atomic(settings_path(), settings, indent=2)
 
     print(t("Installed."))
-    print("  config:   ", config_path(), f"(ip {ip})" if ip else f"(robot {load_robot()})")
+    print("  config:   ", config_path(), f"(ip {ip})" if ip else f"(latiddo {load_robot()})")
     print("  settings: ", settings_path(), "-> statusLine =", our_command())
     if bak:
         print("  backup:   ", bak)
