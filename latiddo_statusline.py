@@ -59,7 +59,7 @@ from pathlib import Path
 # Version of the bridge (both scripts and the installers): the ONLY place where it is set.
 # Sent in every update so the Pulse can say when a newer one is published (it never updates
 # anything by itself); tools/make-release.py copies it to latest.json.
-BRIDGE_VERSION = "1.4.0"
+BRIDGE_VERSION = "1.4.1"
 SCRIPT_NAME = "latiddo_statusline.py"
 DEVICE_IDS = ("latiddo",)  # "device" in /api/status
 NET_TIMEOUT = 1.5          # seconds (status line, tests)
@@ -267,7 +267,8 @@ I18N_ES = {
     "how often to run (default {n})": "cada cuántos minutos se ejecuta (por defecto {n})",
     "path to the claude executable": "ruta del ejecutable de claude",
     "do not ask for confirmation": "no pedir confirmación",
-    "show what --setup would do": "muestra lo que haría --setup",
+    "show what --setup would do; with --portal, the address without opening it": "muestra lo que haría --setup; con --portal, la dirección sin abrirla",
+    "open a Latiddo's portal (what its «Latiddo · Portal» shortcut runs): latiddo-xxxx.local or its IP": "abre el portal de un Latiddo (lo que ejecuta su acceso «Latiddo · Portal»): latiddo-xxxx.local o su IP",
     "--setup also adds the Claude Code status line": "--setup añade también la status line de Claude Code",
     "--setup also adds the Claude Code hooks (live status on the Pulse)": "--setup añade también los hooks de Claude Code (estado en vivo en el Pulse)",
     "(x{count} since {since})": "(x{count} desde las {since})",
@@ -403,8 +404,10 @@ I18N_ES = {
     'Add a Latiddo': 'Añadir un Latiddo',
     'Add another Latiddo': 'Añadir otro Latiddo',
     'Add another Latiddo? [y/N] ': '¿Añadir otro Latiddo? [s/N] ',
-    'Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), by its name, never its IP': 'Añadir «{name}» al menú Inicio: abre {url} en su propia ventana (Microsoft Edge), por su nombre, nunca por la IP',
-    'Add «{name}»: it opens {url} in its own window, by its name, never its IP': 'Añadir «{name}»: abre {url} en su propia ventana, por su nombre, nunca por la IP',
+    'Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), {how}': 'Añadir «{name}» al menú Inicio: abre {url} en su propia ventana (Microsoft Edge), {how}',
+    'Add «{name}»: it opens {url} in its own window, {how}': 'Añadir «{name}»: abre {url} en su propia ventana, {how}',
+    'by the IP the bridge keeps for it when that IP answers, else by its name': 'por la IP que el puente guarda cuando esa IP contesta; si no, por su nombre',
+    'by its IP': 'por su IP',
     'An environment variable (LATIDDO_ROBOT) says where to send: it overrides these addresses.': 'Una variable de entorno (LATIDDO_ROBOT) dice adónde enviar: manda sobre estas direcciones.',
     'At most {n} Latiddo.': 'Como mucho, {n} Latiddo.',
     'At most {n} Latiddo. Remove one in the settings page first.': 'Como mucho, {n} Latiddo. Quita antes uno en la página de ajustes.',
@@ -419,11 +422,11 @@ I18N_ES = {
     'Latiddo found at {ip} ({label}).': 'Latiddo encontrado en {ip} ({label}).',
     'Latiddo switched off (their addresses are kept)': 'Latiddo desactivado (se conservan sus direcciones)',
     'Latiddo {address}': 'Latiddo {address}',
-    'Microsoft Edge was not found': 'no se ha encontrado Microsoft Edge',
     'No Latiddo found on {net}.1-254.': 'No se ha encontrado ningún Latiddo en {net}.1-254.',
     'Only the name of the folder Claude Code works in (for example «latiddo-web»), never the path or your files. Only to this Latiddo.': 'Solo el nombre de la carpeta en la que trabaja Claude Code (por ejemplo «latiddo-web»), nunca la ruta ni tus archivos. Solo a este Latiddo.',
     'Opens the portal of {name} in its own window': 'Abre el portal de {name} en su propia ventana',
-    'Opens {url} in its own window: by its name, never its IP.': 'Abre {url} en su propia ventana: por su nombre, nunca por la IP.',
+    'Opens {url} in its own window, by its IP.': 'Abre {url} en su propia ventana, por su IP.',
+    'Opens {url} in its own window: by the IP the bridge keeps for it when that IP answers (also on battery), else by its name.': 'Abre {url} en su propia ventana: por la IP que el puente guarda cuando esa IP contesta (también con batería); si no, por su nombre.',
     'Project name in «working»': 'Nombre del proyecto en «trabajando»',
     'Remove this Latiddo': 'Quitar este Latiddo',
     'Search the network': 'Buscar en la red',

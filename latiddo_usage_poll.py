@@ -28,11 +28,14 @@ Usage:
   python latiddo_usage_poll.py --remove [--yes]
   python latiddo_usage_poll.py --test [--ip 192.168.1.50] [--robot latiddo-xxxx.local ...]
   python latiddo_usage_poll.py --settings [--port 8737]   (settings page, only on this computer)
+  python latiddo_usage_poll.py --portal latiddo-xxxx.local|IP [--dry-run]   (open a Latiddo's portal)
   --robot can be given up to 4 times (1.4: several Latiddo at once).
   --setup also adds a shortcut that opens it without a console: «Latiddo · Bridge settings» in the
   Windows Start menu, an app in ~/Applications on macOS, an entry in the Linux applications menu;
-  and (1.4) «Latiddo · Portal» for each Latiddo, which opens its portal in its own window, by its
-  name (latiddo-xxxx.local), never its IP. --remove removes them.
+  and (1.4) «Latiddo · Portal» for each Latiddo, which opens its portal in its own window. 1.4.1:
+  the shortcut runs --portal, which opens it by the IP the bridge keeps when that IP answers as
+  that Latiddo (also on battery, when its name may not be found), else by its name; a Latiddo
+  added only by its IP opens by that IP. --remove removes them.
   Any mode accepts --lang es|en|auto (saved in latiddo.json; auto = the system language).
   --setup copies both bridge scripts to %LOCALAPPDATA%\\Latiddo (Windows) or
   ~/.local/share/latiddo and schedules the copy there.
@@ -1504,25 +1507,47 @@ def shortcut_where():
 
 # --- 1.4: «Latiddo · Portal», the portal of each Latiddo in its own window -------------------------
 # Windows: Microsoft Edge with --app; macOS and Linux: Edge, Chrome or Chromium with --app, else the
-# default browser. Always by the Latiddo's own name (latiddo-xxxx.local, from its /api/status),
-# never its IP: the IP can change, and a browser keeps a site's settings by the name.
+# default browser.
+# 1.4.1: the shortcut does not open the browser itself: it runs this script with --portal <target>
+# (pythonw.exe on Windows: no console), which picks the address at that moment (open_portal).
+# The target is the Latiddo's own name (latiddo-xxxx.local, from its /api/status), or its IP for a
+# Latiddo added by its IP whose name the bridge does not know. By name, it opens by an IP the bridge
+# knows for that name when that IP answers as that Latiddo: the one it keeps for the name
+# (latiddo_hosts.json, the one every send uses), or the IP that Latiddo was added by. On battery a
+# Latiddo answers its IP but may miss the questions for its name (mDNS), so opening by the name
+# alone failed. Else a new lookup of the name, else the name itself (as 1.4.0 did). The portal only
+# keeps its last «Ajustes» tab by site, so opening by the IP loses nothing that matters.
 PORTAL_NAME = "Latiddo · Portal"            # the same in English and Spanish
 PORTAL_DESKTOP_PREFIX = "latiddo-portal-"   # Linux: latiddo-portal-<name>.desktop
+PORTAL_CHECK_TIMEOUT = 3.0    # s for /api/status at the kept IP (on battery the first answer is slow)
+PORTAL_LOOKUP_TIMEOUT = 3.0   # s for a new lookup of the name
 MAC_BROWSERS = ("Microsoft Edge", "Google Chrome", "Chromium")
 LINUX_BROWSERS = ("microsoft-edge", "microsoft-edge-stable", "google-chrome", "google-chrome-stable",
                   "chromium", "chromium-browser")
 
 
 def portal_host(address, info=None):
-    """The name to open the portal by: the host its /api/status said (kept), else the address when
-    it is a name; "" when only an IP is known (never by IP) or for latiddo.local, which any Latiddo
-    may answer."""
+    """The Latiddo's own name: the host its /api/status said (kept), else the address when it is a
+    name; "" when only an IP is known, or for latiddo.local, which any Latiddo may answer."""
     info = common.latiddo_info(address) if info is None else info
     for h in (info.get("host"), common.split_host(address)[0]):
         h = str(h or "").strip().lower()
         if h and not common.is_ip(h) and h != "latiddo.local":
             return h
     return ""
+
+
+def portal_target(address, info=None):
+    """(target, by) for the portal of the Latiddo at `address`: (its own name, "name") when the name
+    is known, also for one added by its IP (portal_url tries that IP first); (its IP, "ip") for one
+    added by its IP whose name is not known (1.4.1: opens by that IP, no name to fall back on);
+    ("", "") for latiddo.local while its own name is not known."""
+    host = portal_host(address, info)
+    if host:
+        return host, "name"
+    if common.is_ip(common.split_host(address)[0]):
+        return str(address).strip(), "ip"
+    return "", ""
 
 
 def latiddo_label(address, info=None):
@@ -1538,24 +1563,115 @@ def _file_safe(s):
 
 
 def portal_entries(latiddos):
-    """One shortcut for each Latiddo switched on whose name is known: [{"address", "host", "label",
-    "url", "name"}]. Named «Latiddo · Portal»; with several, «Latiddo · Portal (<alias or name>)»."""
+    """One shortcut for each Latiddo switched on whose name or IP is known: [{"address", "target",
+    "by", "host", "label", "url", "name"}]. Named «Latiddo · Portal»; with several, «Latiddo ·
+    Portal (<alias or name>)». "url" is what the page shows: http://<target>/."""
     out = []
     for d in latiddos:
         if not d.get("enabled", True):
             continue
         info = common.latiddo_info(d["address"])
-        host = portal_host(d["address"], info)
-        if host and all(e["host"] != host for e in out):
-            out.append({"address": d["address"], "host": host, "label": latiddo_label(d["address"], info),
-                        "url": f"http://{host}/"})
+        target, by = portal_target(d["address"], info)
+        if target and all(e["target"].lower() != target.lower() for e in out):
+            out.append({"address": d["address"], "target": target, "by": by,
+                        "host": target if by == "name" else "", "label": latiddo_label(d["address"], info),
+                        "url": f"http://{target}/"})
     names = set()
     for e in out:
         e["name"] = PORTAL_NAME if len(out) == 1 else f"{PORTAL_NAME} ({_file_safe(e['label'])})"
         if e["name"] in names:
-            e["name"] = f"{PORTAL_NAME} ({_file_safe(e['host'])})"
+            e["name"] = f"{PORTAL_NAME} ({_file_safe(e['target'])})"
         names.add(e["name"])
     return out
+
+
+def portal_is_latiddo(target, host, timeout=PORTAL_CHECK_TIMEOUT):
+    """True when http://<target>/api/status answers as the Latiddo called `host` (never another
+    device that took its old IP)."""
+    st = common.fetch_json(target, "/api/status", timeout)
+    return common.is_robot(st) and str(st.get("host") or "").strip().lower() == host.lower()
+
+
+def added_by_ip(host):
+    """The addresses (IP[:port]) of the configured Latiddo added by their IP whose /api/status said
+    they are `host`."""
+    out = []
+    for d in common.config_latiddos(common.load_json(common.config_path(), {})):
+        a = d["address"]
+        if common.is_ip(common.split_host(a)[0]) and                 str(common.latiddo_info(a).get("host") or "").strip().lower() == host.lower():
+            out.append(a)
+    return out
+
+
+def portal_url(target):
+    """1.4.1: the address to open the portal of `target` by, now -> (url, why). `target` is a
+    Latiddo's own name or its IP (an optional :port is kept, for tests). By IP: that IP, as it is.
+    By name: the first IP the bridge knows for it that answers as that Latiddo (the one kept for the
+    name, then the one it was added by); else a new lookup of the name (its IP is kept when it
+    answers as that Latiddo); else the name."""
+    host, port = common.split_host(target)
+    suffix = f":{port}" if port else ""
+    if not host or common.is_ip(host):
+        return f"http://{target}/", "its IP"
+    key = host.lower()
+    cache = common.load_json(common.hosts_path(), {})
+    kept = cache.get(key) if isinstance(cache, dict) else None
+    kept = kept if isinstance(kept, str) and kept else None
+    tried = set()
+    for where, why in ([(kept + suffix, "kept IP")] if kept else []) + [(a, "the IP it was added by") for a in added_by_ip(host)]:
+        if where.lower() in tried:
+            continue
+        tried.add(where.lower())
+        if portal_is_latiddo(where, host):
+            return f"http://{where}/", why
+    ip = common.resolve_host(host, PORTAL_LOOKUP_TIMEOUT)
+    if ip and (ip + suffix).lower() not in tried and portal_is_latiddo(ip + suffix, host):
+        try:
+            cache = cache if isinstance(cache, dict) else {}
+            cache[key] = ip
+            common.save_json_atomic(common.hosts_path(), cache)
+        except Exception:
+            pass
+        return f"http://{ip}{suffix}/", "name found again"
+    return f"http://{target}/", "its name (no IP answered)"
+
+
+def launch_portal(url):
+    """Open `url` in its own window: Edge (Windows), Edge, Chrome or Chromium (macOS, Linux) with
+    --app; else the default browser. Never waits for the browser."""
+    if os.name == "nt":
+        edge = windows_edge()
+        if edge:
+            subprocess.Popen([edge, "--app=" + url], close_fds=True)
+        else:
+            os.startfile(url)
+    elif sys.platform == "darwin":
+        browser = mac_browser()
+        subprocess.Popen(["open", "-na", browser, "--args", "--app=" + url] if browser else ["open", url],
+                         close_fds=True)
+    else:
+        browser = linux_browser()
+        subprocess.Popen([browser, "--app=" + url] if browser else ["xdg-open", url],
+                         close_fds=True, start_new_session=True)
+
+
+def cmd_portal(target, dry_run=False):
+    """--portal <target>: what the «Latiddo · Portal» shortcut runs. --dry-run: print the address
+    instead of opening it."""
+    target = str(target or "").strip()
+    if not target:
+        return 2
+    url, why = portal_url(target)
+    log(f"portal {target}: {url} ({why})")
+    if dry_run:
+        print(url, f"({why})")
+        return 0
+    try:
+        launch_portal(url)
+    except Exception as e:
+        log(f"portal {target}: the browser did not open ({type(e).__name__})")
+        return 1
+    return 0
 
 
 def windows_edge():
@@ -1590,7 +1706,7 @@ def portal_path(e):
         return shortcut_dir() / (e["name"] + ".lnk")
     if sys.platform == "darwin":
         return shortcut_dir() / (e["name"] + ".app")
-    return shortcut_dir() / (PORTAL_DESKTOP_PREFIX + _file_safe(e["host"]) + ".desktop")
+    return shortcut_dir() / (PORTAL_DESKTOP_PREFIX + _file_safe(e["target"]) + ".desktop")
 
 
 def portal_shortcut_paths():
@@ -1606,34 +1722,39 @@ def portal_shortcut_paths():
     return sorted(d.glob(PORTAL_DESKTOP_PREFIX + "*.desktop"))
 
 
-def windows_portal_script(path, edge, url, label):
-    """A .lnk to msedge.exe --app=<url>, then read back."""
+def portal_args(script, target):
+    """The arguments of a portal shortcut: "<installed script>" --portal <target>."""
+    return chr(34) + str(script) + chr(34) + " --portal " + target
+
+
+def windows_portal_script(path, py, script, target, label, icon):
+    """A .lnk to pythonw.exe "<installed script>" --portal <target> (1.4.1), with Edge's icon, then
+    read back."""
+    args = portal_args(script, target)
     return "\n".join([
         "$ErrorActionPreference = 'Stop'",
         f"New-Item -ItemType Directory -Force -Path {_ps_quote(Path(path).parent)} | Out-Null",
         f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)})",
-        f"$s.TargetPath = {_ps_quote(edge)}",
-        f"$s.Arguments = {_ps_quote('--app=' + url)}",
-        f"$s.WorkingDirectory = {_ps_quote(Path(edge).parent)}",
-        f"$s.IconLocation = {_ps_quote(edge + ',0')}",
+        f"$s.TargetPath = {_ps_quote(py)}",
+        f"$s.Arguments = {_ps_quote(args)}",
+        f"$s.WorkingDirectory = {_ps_quote(Path(script).parent)}",
+        f"$s.IconLocation = {_ps_quote(icon)}",
         f"$s.Description = {_ps_quote(t('Opens the portal of {name} in its own window', name=label))}",
         "$s.Save()",
         f"$c = (New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)})",
-        f"if ($c.Arguments -ne {_ps_quote('--app=' + url)}) {{ throw \"the shortcut was not saved\" }}",
+        f"if ($c.Arguments -ne {_ps_quote(args)}) {{ throw \"the shortcut was not saved\" }}",
         "'saved'",
     ])
 
 
-def mac_portal_source(browser, url):
-    """AppleScript of a small app that opens the portal: the browser with --app, else the default one."""
-    if browser:
-        return ('do shell script "open -na " & quoted form of ' + _as_string(browser)
-                + ' & " --args --app=" & quoted form of ' + _as_string(url))
-    return "open location " + _as_string(url)
+def mac_portal_source(py, script, target):
+    """AppleScript of a small app that runs --portal <target> in the background (no Terminal)."""
+    return ('do shell script "nohup " & quoted form of ' + _as_string(py) + ' & " " & quoted form of '
+            + _as_string(script) + ' & " --portal " & quoted form of ' + _as_string(target)
+            + ' & " >/dev/null 2>&1 &"')
 
 
-def portal_desktop_entry(e, browser):
-    cmd = [browser, "--app=" + e["url"]] if browser else ["xdg-open", e["url"]]
+def portal_desktop_entry(e, py, script):
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
@@ -1641,7 +1762,7 @@ def portal_desktop_entry(e, browser):
         "Name=" + e["name"],
         "Comment=Opens the portal of {name} in its own window".replace("{name}", e["label"]),
         "Comment[es]=" + common.I18N_ES["Opens the portal of {name} in its own window"].replace("{name}", e["label"]),
-        "Exec=" + " ".join(_desktop_arg(c) for c in cmd),
+        "Exec=" + " ".join(_desktop_arg(c) for c in (py, script, "--portal", e["target"])),
         "Terminal=false",
         "Categories=Utility;",
         "",
@@ -1664,38 +1785,37 @@ def remove_portal_shortcuts():
 
 
 def sync_portal_shortcuts(entries):
-    """Our portal shortcuts replaced by one per entry -> ([(name, path)] made, problem or "")."""
+    """Our portal shortcuts replaced by one per entry -> ([(name, path)] made, problem or "").
+    Each one runs the installed script with --portal (1.4.1)."""
     remove_portal_shortcuts()
     made = []
     if not entries:
         return made, ""
+    py, script = task_command()
     try:
         if os.name == "nt":
             edge = windows_edge()
-            if not edge:
-                return made, t("Microsoft Edge was not found")
+            icon = (edge or py) + ",0"
             for e in entries:
                 path = portal_path(e)
-                rc, out = run_powershell(windows_portal_script(path, edge, e["url"], e["label"]))
+                rc, out = run_powershell(windows_portal_script(path, py, script, e["target"], e["label"], icon))
                 if rc != 0:
                     return made, out.strip() or "PowerShell"
                 made.append((e["name"], path))
         elif sys.platform == "darwin":
-            browser = mac_browser()
             for e in entries:
                 path = portal_path(e)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                rc, out = run_cmd(["osacompile", "-o", str(path), "-e", mac_portal_source(browser, e["url"])])
+                rc, out = run_cmd(["osacompile", "-o", str(path), "-e", mac_portal_source(py, script, e["target"])])
                 if rc != 0:
                     return made, out.strip() or "osacompile"
                 made.append((e["name"], path))
         else:
-            browser = linux_browser()
             for e in entries:
                 path = portal_path(e)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_name(path.name + ".tmp")
-                tmp.write_text(portal_desktop_entry(e, browser), encoding="utf-8")
+                tmp.write_text(portal_desktop_entry(e, py, script), encoding="utf-8")
                 os.replace(tmp, path)
                 made.append((e["name"], path))
     except OSError as e:
@@ -1706,12 +1826,13 @@ def sync_portal_shortcuts(entries):
 def portal_plan_lines(entries):
     lines = []
     for e in entries:
+        how = (t("by the IP the bridge keeps for it when that IP answers, else by its name")
+               if e["by"] == "name" else t("by its IP"))
         if os.name == "nt":
-            lines.append(t("Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), "
-                           "by its name, never its IP", name=e["name"], url=e["url"]))
+            lines.append(t("Add «{name}» to the Start menu: it opens {url} in its own window (Microsoft Edge), {how}",
+                           name=e["name"], url=e["url"], how=how))
         else:
-            lines.append(t("Add «{name}»: it opens {url} in its own window, by its name, never its IP",
-                           name=e["name"], url=e["url"]))
+            lines.append(t("Add «{name}»: it opens {url} in its own window, {how}", name=e["name"], url=e["url"], how=how))
     return lines
 
 
@@ -2144,7 +2265,8 @@ function portalHtml(d){
   if(!p)return st.shortcuts?'<div class="lnk hint">'+t("Its portal shortcut comes once the bridge knows its name: press «Check».")+'</div>':"";
   const link='<code>'+esc(p.url)+'</code>';
   if(st.shortcuts&&p.name)return '<div class="lnk">'+t("Shortcut:")+' <b>«'+esc(p.name)+'»</b>, '+esc(t(st.where))+
-    '<br><span class="hint">'+t("Opens {url} in its own window: by its name, never its IP.",{url:link})+'</span></div>';
+    '<br><span class="hint">'+t(p.by==="ip"?"Opens {url} in its own window, by its IP.":
+      "Opens {url} in its own window: by the IP the bridge keeps for it when that IP answers (also on battery), else by its name.",{url:link})+'</span></div>';
   return '<div class="lnk hint">'+t("Its portal: {url}",{url:link})+'</div>';
 }
 function latiddoCard(d,i){
@@ -2257,7 +2379,9 @@ PAGE_TEXTS = ("Latiddo bridge", "Where your Claude usage goes. The scheduled tas
               "Last Claude Code event:", "working", "needs you", "done", "error", "end", "idle",
               "Its portal shortcut comes once the bridge knows its name: press «Check».",
               "Shortcut:", "in the Start menu", "in Applications", "in the applications menu",
-              "Opens {url} in its own window: by its name, never its IP.", "Its portal: {url}",
+              "Opens {url} in its own window, by its IP.",
+              "Opens {url} in its own window: by the IP the bridge keeps for it when that IP answers (also on battery), "
+              "else by its name.", "Its portal: {url}",
               "With {version} the project is not shown: update this Latiddo to 0.6.15.",
               "Project name in «working»",
               "Only the name of the folder Claude Code works in (for example «latiddo-web»), never the path or your "
@@ -2277,13 +2401,13 @@ BOARD_NAMES = {"latiddo-proto": "DIY", "latiddo-waveshare-154": "Waveshare"}   #
 def latiddo_card_info(address, info=None):
     """What the page shows of a Latiddo: from its /api/status, kept by the bridge."""
     info = common.latiddo_info(address) if info is None else info
-    host = portal_host(address, info)
+    target, by = portal_target(address, info)
     return {"label": latiddo_label(address, info), "host": str(info.get("host") or ""),
             "alias": str(info.get("alias") or ""),
             "board": BOARD_NAMES.get(str(info.get("board") or ""), str(info.get("board") or "")),
             "version": str(info.get("version") or ""),
             "extras": common.fw_at_least(info.get("version"), common.LATIDDO_EXTRAS_FW) if info.get("version") else None,
-            "portal": {"url": f"http://{host}/"} if host else None}
+            "portal": {"url": f"http://{target}/", "by": by} if target else None}
 
 
 def portal_where():
@@ -2618,6 +2742,8 @@ def main():
     group.add_argument("--uninstall-task", action="store_true", help=t("same as --remove --yes"))
     group.add_argument("--settings", action="store_true",
                        help=t("open the settings page (only on this computer): devices on/off, addresses, last sends"))
+    group.add_argument("--portal", metavar="ADDRESS",
+                       help=t("open a Latiddo's portal (what its «Latiddo · Portal» shortcut runs): latiddo-xxxx.local or its IP"))
     parser.add_argument("--ip", help=t("Latiddo Pulse IP, for example 192.168.1.50"))
     parser.add_argument("--robot", action="append",
                         help=t("a Latiddo's address: latiddo-xxxx.local or its IP (up to 4 times)"))
@@ -2632,7 +2758,8 @@ def main():
                         help=t("how often to run (default {n})", n=DEFAULT_MINUTES))
     parser.add_argument("--claude-path", help=t("path to the claude executable"))
     parser.add_argument("--yes", action="store_true", help=t("do not ask for confirmation"))
-    parser.add_argument("--dry-run", action="store_true", help=t("show what --setup would do"))
+    parser.add_argument("--dry-run", action="store_true",
+                        help=t("show what --setup would do; with --portal, the address without opening it"))
     parser.add_argument("--with-statusline", action="store_true",
                         help=t("--setup also adds the Claude Code status line"))
     parser.add_argument("--with-hooks", action="store_true",
@@ -2645,6 +2772,8 @@ def main():
     except Exception:
         pass
 
+    if opts.portal is not None:
+        return cmd_portal(opts.portal, dry_run=opts.dry_run)
     if opts.settings:
         return cmd_settings(opts.port, open_browser=not opts.no_browser)
     if opts.setup or opts.install_task:
